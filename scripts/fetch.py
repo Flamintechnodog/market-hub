@@ -1,5 +1,8 @@
 """Fetch market data with yfinance and write docs/data/home.json for the phone app.
 
+Also writes docs/data/equity/<SYMBOL>.json for each stock and ETF the app can
+open in the Equity tab (chart, indicators, analysts, peers, dividends, news).
+
 Runs on GitHub Actions on a schedule and when you press Refresh in the app.
 Run it yourself with:  python scripts/fetch.py
 Offline demo data:     python scripts/fetch.py --sample
@@ -23,6 +26,11 @@ INDEX_NAMES = {"^GSPC": "S&P 500", "^NDX": "Nasdaq 100", "^GSPTSE": "S&P/TSX", "
 BATCH = 40              # symbols per Yahoo request
 FUNDAMENTALS_MAX_AGE_H = 20
 FUNDAMENTALS_PER_RUN = 40
+DETAILS_MAX_AGE_H = 12  # analyst ratings, dividends, peers
+NEWS_MAX_AGE_H = 3      # news for My list stocks
+DETAILS_PER_RUN = 8     # symbols per run, to stay under Yahoo's limits
+INDUSTRY_MAX_AGE_D = 7
+EQUITY_OUT = OUT / "equity"
 
 
 # ---------------------------------------------------------------- helpers
@@ -126,7 +134,8 @@ def get_fundamentals(symbols, cache):
     import yfinance as yf
     now = time.time()
     todo = [s for s in symbols if not s.startswith("^")
-            and now - cache.get(s, {}).get("fetched", 0) > FUNDAMENTALS_MAX_AGE_H * 3600]
+            and (now - cache.get(s, {}).get("fetched", 0) > FUNDAMENTALS_MAX_AGE_H * 3600
+                 or "industryKey" not in cache.get(s, {}))]
     for s in todo[:FUNDAMENTALS_PER_RUN]:
         try:
             info = yf.Ticker(s).info or {}
@@ -137,6 +146,20 @@ def get_fundamentals(symbols, cache):
                 "kind": "etf" if info.get("quoteType") == "ETF" else "stock",
                 "marketCap": info.get("marketCap") or info.get("totalAssets"),
                 "pe": info.get("trailingPE"),
+                "price": info.get("currentPrice") or info.get("regularMarketPrice") or info.get("previousClose"),
+                "industry": info.get("industry") or "",
+                "industryKey": info.get("industryKey") or "",
+                "sector": info.get("sector") or "",
+                "targetLow": info.get("targetLowPrice"),
+                "targetMean": info.get("targetMeanPrice"),
+                "targetHigh": info.get("targetHighPrice"),
+                "analysts": info.get("numberOfAnalystOpinions"),
+                "recMean": info.get("recommendationMean"),
+                "recKey": info.get("recommendationKey") or "",
+                "divYield": info.get("trailingAnnualDividendYield"),
+                "payoutRatio": info.get("payoutRatio"),
+                "exDividendDate": info.get("exDividendDate"),
+                "dividendDate": info.get("dividendDate"),
                 "fetched": now,
             }
         except Exception as e:
@@ -147,12 +170,252 @@ def get_fundamentals(symbols, cache):
     return cache
 
 
+def get_details(symbols, watch, fund, details, industries):
+    """Analyst ratings, dividend history, industry peers and news, a few symbols per run."""
+    import yfinance as yf
+    now = time.time()
+
+    def age(s, key):
+        return now - details.get(s, {}).get(key, 0)
+    # My list first, then the rest in order (trending rank)
+    order = sorted(symbols, key=lambda s: (s not in watch, symbols.index(s)))
+    full = [s for s in order if age(s, "fetched") > DETAILS_MAX_AGE_H * 3600]
+    news_only = [s for s in order if s in watch and s not in full and age(s, "newsFetched") > NEWS_MAX_AGE_H * 3600]
+    jobs = [(s, True) for s in full] + [(s, False) for s in news_only]
+    for s, everything in jobs[:DETAILS_PER_RUN]:
+        d = details.setdefault(s, {})
+        t = yf.Ticker(s)
+        try:
+            if everything:
+                etf = fund.get(s, {}).get("kind") == "etf"
+                d["recs"] = None if etf else get_recs(t)
+                d["divs"] = get_divs(t)
+                d["peers"] = [] if etf else get_peers(s, fund.get(s, {}), industries, now)
+                d["fetched"] = now
+            d["news"] = get_news(t)
+            d["newsFetched"] = now
+        except Exception as e:
+            print("details failed for", s, e)
+            if "Too Many Requests" in str(e) or "Rate" in str(e):
+                break
+        time.sleep(1.5)
+    return details
+
+
+def get_recs(t):
+    try:
+        df = t.recommendations
+        if df is None or df.empty:
+            return None
+        row = df[df["period"] == "0m"].iloc[0] if "period" in df and (df["period"] == "0m").any() else df.iloc[0]
+        return {k: int(row.get(k, 0) or 0) for k in ("strongBuy", "buy", "hold", "sell", "strongSell")}
+    except Exception as e:
+        print("recommendations failed:", e)
+        return None
+
+
+def get_divs(t):
+    try:
+        s = t.dividends
+        if s is None or s.empty:
+            return []
+        cutoff = s.index[-1] - timedelta(days=6 * 366)
+        s = s[s.index >= cutoff]
+        return [[i.strftime("%Y-%m-%d"), num(v, 4)] for i, v in s.items()]
+    except Exception as e:
+        print("dividends failed:", e)
+        return []
+
+
+def get_peers(sym, meta, industries, now):
+    """Largest companies in the same industry (Canadian peers for TSX stocks)."""
+    import yfinance as yf
+    key = meta.get("industryKey")
+    if not key:
+        return []
+    region = "CA" if sym.endswith((".TO", ".V", ".NE", ".CN")) else "US"
+    ck = f"{key}|{region}"
+    hit = industries.get(ck)
+    if not hit or now - hit.get("fetched", 0) > INDUSTRY_MAX_AGE_D * 86400:
+        try:
+            top = yf.Industry(key, region=region).top_companies
+            syms = []
+            if top is not None and not top.empty:
+                if "market weight" in top:
+                    top = top.sort_values("market weight", ascending=False)
+                syms = [str(x) for x in top.index if x]
+            hit = industries[ck] = {"symbols": syms[:12], "fetched": now}
+        except Exception as e:
+            print("industry failed for", key, e)
+            return (hit or {}).get("symbols", [])[:4]
+    return [p for p in hit.get("symbols", []) if p != sym][:4]
+
+
+def news_tag(title):
+    t = title.lower()
+    if any(w in t for w in ("earnings", "results", "quarter", "revenue", "guidance", "eps", "profit")):
+        return "Earnings"
+    if any(w in t for w in ("upgrade", "downgrade", "price target", "analyst", "rating", "outperform", "overweight")):
+        return "Analyst"
+    if any(w in t for w in ("dividend", "payout", "distribution")):
+        return "Dividend"
+    if any(w in t for w in ("sec filing", "form 4", "10-k", "10-q", "files ", "insider")):
+        return "Filing"
+    return "News"
+
+
+def get_news(t):
+    try:
+        items = t.get_news(count=8) or []
+    except Exception as e:
+        print("news failed:", e)
+        return []
+    out = []
+    for it in items:
+        c = it.get("content", it) if isinstance(it, dict) else {}
+        title = c.get("title")
+        if not title:
+            continue
+        prov = c.get("provider") or {}
+        url = (c.get("clickThroughUrl") or {}).get("url") or (c.get("canonicalUrl") or {}).get("url") or c.get("link")
+        when = c.get("pubDate") or c.get("displayTime") or c.get("providerPublishTime")
+        if isinstance(when, (int, float)):
+            when = datetime.fromtimestamp(when, timezone.utc).isoformat(timespec="seconds")
+        out.append({"title": title, "source": prov.get("displayName") or c.get("publisher") or "",
+                    "url": url, "time": when, "tag": news_tag(title)})
+    return out[:6]
+
+
+# ---------------------------------------------------------------- equity tab
+def technicals(c, h, l):
+    """RSI, MACD, stochastic, ADX and moving averages from daily closes/highs/lows."""
+    import numpy as np
+    ma50, ma200 = c.rolling(50).mean(), c.rolling(200).mean()
+    delta = c.diff()
+    up = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    dn = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rsi = 100 - 100 / (1 + up / dn.replace(0, np.nan))
+    macd = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+    sig = macd.ewm(span=9, adjust=False).mean()
+    sign = np.sign((macd - sig).values)
+    days = 0
+    for v in sign[::-1]:
+        if v != sign[-1]:
+            break
+        days += 1
+    ll, hh = l.rolling(14).min(), h.rolling(14).max()
+    k = 100 * (c - ll) / (hh - ll).replace(0, np.nan)
+    d = k.rolling(3).mean()
+    upm, dnm = h.diff(), -l.diff()
+    plus = upm.where((upm > dnm) & (upm > 0), 0.0)
+    minus = dnm.where((dnm > upm) & (dnm > 0), 0.0)
+    import pandas as pd
+    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1 / 14, adjust=False).mean()
+    pdi = 100 * plus.ewm(alpha=1 / 14, adjust=False).mean() / atr
+    mdi = 100 * minus.ewm(alpha=1 / 14, adjust=False).mean() / atr
+    dx = 100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, np.nan)
+    adx = dx.ewm(alpha=1 / 14, adjust=False).mean()
+    last = lambda x, nd=2: num(x.iloc[-1], nd) if len(x) else None
+    return ma50, ma200, {
+        "rsi": last(rsi, 1), "macd": last(macd, 3), "macdSignal": last(sig, 3),
+        "macdAbove": bool(sign[-1] > 0) if len(sign) else None,
+        "macdCrossDays": days if days < len(sign) else None,
+        "stochK": last(k, 1), "stochD": last(d, 1), "adx": last(adx, 1),
+        "plusDI": last(pdi, 1), "minusDI": last(mdi, 1),
+        "ma50": last(ma50), "ma200": last(ma200),
+    }
+
+
+def build_equity(q, c, h, l, fund, det, quotes, updated):
+    if c is None or len(c) < 30 or h is None or l is None:
+        return None
+    h, l = h.reindex(c.index).ffill(), l.reindex(c.index).ffill()
+    ma50, ma200, tech = technicals(c, h, l)
+    keep = c.index[-504:]
+    meta = fund.get(q["symbol"], {})
+    eq = {k: q.get(k) for k in ("symbol", "display", "name", "exchange", "currency", "kind",
+                                "price", "change", "changePct", "high52", "low52", "marketCap", "pe")}
+    eq.update({
+        "updatedAt": updated,
+        "industry": meta.get("industry", ""),
+        "sector": meta.get("sector", ""),
+        "chart": {"dates": [t.strftime("%Y-%m-%d") for t in keep],
+                  "close": [num(v) for v in c.loc[keep].values],
+                  "ma50": [num(v) for v in ma50.loc[keep].values],
+                  "ma200": [num(v) for v in ma200.loc[keep].values]},
+        "tech": tech,
+        "analyst": None if q.get("kind") == "etf" else analyst_block(meta, det.get("recs")),
+        "peers": None if q.get("kind") == "etf" else peers_block(q, meta, det.get("peers", []), fund, quotes),
+        "dividends": dividend_block(q, meta, det.get("divs"), det.get("peers", []), fund),
+        "news": det.get("news", []),
+        "detailsAt": datetime.fromtimestamp(det["fetched"], timezone.utc).isoformat(timespec="seconds") if det.get("fetched") else None,
+    })
+    return eq
+
+
+def analyst_block(meta, recs):
+    if not meta.get("targetMean") and not recs:
+        return None
+    return {"n": meta.get("analysts"), "recKey": meta.get("recKey"), "recMean": num(meta.get("recMean"), 2),
+            "counts": recs, "low": num(meta.get("targetLow")), "mean": num(meta.get("targetMean")),
+            "high": num(meta.get("targetHigh"))}
+
+
+def peers_block(q, meta, peers, fund, quotes):
+    rows = []
+    for s in [q["symbol"]] + list(peers):
+        m = fund.get(s, {})
+        price = quotes[s]["price"] if s in quotes else m.get("price")
+        if not m.get("targetMean") or not price:
+            continue
+        rows.append({"symbol": s, "display": display(s), "upside": num((m["targetMean"] / price - 1) * 100, 1),
+                     "self": s == q["symbol"]})
+    if len(rows) < 2:
+        return None
+    return {"industry": meta.get("industry", ""), "list": rows}
+
+
+def dividend_block(q, meta, divs, peers, fund):
+    if divs is None:  # not fetched yet
+        return None
+    today = datetime.now(timezone.utc).date()
+    pays = [(datetime.strptime(d, "%Y-%m-%d").date(), a) for d, a in divs if a]
+    if not pays or (today - pays[-1][0]).days > 460:
+        return {"none": True}
+    last_year = [a for d, a in pays if (today - d).days <= 365]
+    annual = sum(last_year)
+    n = len(last_year)
+    freq = "monthly" if n >= 10 else "quarterly" if n >= 3 else "twice a year" if n == 2 else "once a year"
+    old = [a for d, a in pays if 5 * 365 < (today - d).days <= 6 * 365]
+    growth = (annual / sum(old)) ** (1 / 5) * 100 - 100 if old and sum(old) > 0 and annual > 0 else None
+    py = [fund[p]["divYield"] * 100 for p in peers if fund.get(p, {}).get("divYield") is not None]
+    date = lambda ts: datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d") if isinstance(ts, (int, float)) and ts > 0 else None
+    return {"history": [[d.strftime("%Y-%m-%d"), a] for d, a in pays[-8:]],
+            "annual": num(annual, 4), "freq": freq,
+            "yield": num(annual / q["price"] * 100, 2) if q.get("price") else None,
+            "growth5y": num(growth, 1),
+            "payoutRatio": num(meta["payoutRatio"] * 100, 1) if meta.get("payoutRatio") else None,
+            "exDate": date(meta.get("exDividendDate")), "payDate": date(meta.get("dividendDate")),
+            "peerYield": num(sum(py) / len(py), 2) if py else None}
+
+
+def remove_stale(keep):
+    if EQUITY_OUT.exists():
+        for f in EQUITY_OUT.glob("*.json"):
+            if f.name not in keep:
+                f.unlink()
+
+
 # ---------------------------------------------------------------- build
 def build_quote(sym, daily, intra, fund, now_et):
     d_close = series(daily, "Close", sym)
     if d_close is None or d_close.empty:
         return None, None
     d_high, d_low = series(daily, "High", sym), series(daily, "Low", sym)
+    d_close = d_close.iloc[-253:]
+    if d_high is not None:
+        d_high, d_low = d_high.iloc[-252:], d_low.iloc[-252:]
     i_close = series(intra, "Close", sym) if intra is not None else None
 
     one_day, one_week, day_hi, day_lo, session_date = [], [], None, None, None
@@ -232,10 +495,17 @@ def main(sample=False):
     all_syms = list(dict.fromkeys(chartable + sector_tickers))
 
     print(f"fetching {len(all_syms)} symbols")
-    daily = download(all_syms, period="1y", interval="1d")
+    daily = download(all_syms, period="3y", interval="1d")
     intra = download(chartable + sector_tickers, period="5d", interval="5m")
-    fund = get_fundamentals([s for s in chartable], load_json(CACHE / "fundamentals.json", {}))
+    details = load_json(CACHE / "details.json", {})
+    industries = load_json(CACHE / "industries.json", {})
+    equity_syms = [s for s in chartable if not s.startswith("^")]
+    peer_syms = [p for s in equity_syms for p in details.get(s, {}).get("peers", [])]
+    fund = get_fundamentals(list(dict.fromkeys(equity_syms + peer_syms)), load_json(CACHE / "fundamentals.json", {}))
     write_json(CACHE / "fundamentals.json", fund)
+    get_details(equity_syms, set(watch), fund, details, industries)
+    write_json(CACHE / "details.json", {s: v for s, v in details.items() if s in equity_syms})
+    write_json(CACHE / "industries.json", industries)
 
     now_et = datetime.now(ET)
     quotes, charts = {}, {}
@@ -261,6 +531,18 @@ def main(sample=False):
     }
     write_json(OUT / "home.json", out)
     print("wrote", OUT / "home.json", f"({len(out['quotes'])} symbols)")
+
+    written = set()
+    for s in equity_syms:
+        if s not in quotes:
+            continue
+        c, h, l = series(daily, "Close", s), series(daily, "High", s), series(daily, "Low", s)
+        eq = build_equity(quotes[s], c, h, l, fund, details.get(s, {}), quotes, out["updatedAt"])
+        if eq:
+            write_json(EQUITY_OUT / f"{s}.json", eq)
+            written.add(f"{s}.json")
+    remove_stale(written)
+    print(f"wrote {len(written)} equity files")
     return 0
 
 
@@ -308,8 +590,56 @@ def write_sample(watch, indexes):
                                      "changePct": round(rnd.uniform(-1.4, 1.6), 2) if s.get("tickers") else None}
                                     for s in ix["sectors"]]} for ix in indexes]}
     write_json(OUT / "home.json", out)
+    write_sample_equity(out, rnd)
     print("wrote sample data")
     return 0
+
+
+def write_sample_equity(home, rnd):
+    import pandas as pd
+    written = set()
+    stocks = [s for s in home["quotes"] if not s.startswith("^")]
+    fund, dets = {}, {}
+    for s in stocks:
+        q = home["quotes"][s]
+        u = rnd.uniform(-12, 30)
+        if q["kind"] == "etf":
+            fund[s] = {"divYield": 0.006, "payoutRatio": None, "price": q["price"]}
+            continue
+        fund[s] = {"industry": "Semiconductors" if s in ("NVDA", "AMD", "INTC", "AVGO", "SMCI") else "Banks - Diversified" if s in ("RY.TO", "TD.TO") else "Sample industry",
+                   "targetMean": q["price"] * (1 + u / 100), "targetLow": q["price"] * 0.75, "targetHigh": q["price"] * 1.6,
+                   "analysts": rnd.randint(8, 60), "recMean": round(rnd.uniform(1.3, 3.2), 2), "recKey": "buy",
+                   "divYield": rnd.choice([0, 0.012, 0.035, 0.045]), "payoutRatio": rnd.uniform(0.02, 0.7),
+                   "exDividendDate": int(time.time()) + 86400 * 20, "dividendDate": int(time.time()) + 86400 * 45, "price": q["price"]}
+    for s in stocks:
+        q = home["quotes"][s]
+        if q["kind"] == "index":
+            continue
+        n = 756
+        idx = pd.bdate_range(end=datetime.now().date(), periods=n)
+        v, closes = q["price"] * 0.45, []
+        for i in range(n):
+            v *= 1 + rnd.gauss(0.0011, 0.017) - (0.012 if 470 < i < 500 else 0)
+            closes.append(v)
+        k = q["price"] / closes[-1]
+        c = pd.Series([x * k for x in closes], index=idx)
+        h, l = c * (1 + abs(rnd.gauss(0, 0.006))), c * (1 - abs(rnd.gauss(0, 0.006)))
+        n_a = fund[s].get("analysts") or 0
+        sb = int(n_a * 0.55); b = int(n_a * 0.25); hd = n_a - sb - b - 1
+        peers = [] if q["kind"] == "etf" else [p for p in stocks if p != s and not p.startswith("Z")][:4]
+        pays = 0.0 if fund[s]["divYield"] == 0 else q["price"] * fund[s]["divYield"] / 4
+        divs = [[(datetime.now() - timedelta(days=91 * i + 20)).strftime("%Y-%m-%d"), round(pays * (1 - 0.03 * i), 4)] for i in range(23, -1, -1)] if pays else []
+        dets[s] = {"recs": {"strongBuy": sb, "buy": b, "hold": hd, "sell": 1, "strongSell": 0} if n_a else None, "divs": divs, "peers": peers,
+                   "fetched": time.time(),
+                   "news": [{"title": t, "source": src, "url": "https://finance.yahoo.com/", "time": (datetime.now(timezone.utc) - timedelta(hours=hr)).isoformat(timespec="seconds"), "tag": news_tag(t)}
+                            for t, src, hr in [(f"{display(s)} sets date for quarterly results (sample)", "Sample wire", 2),
+                                               (f"Analyst lifts {display(s)} price target (sample)", "Sample desk", 6),
+                                               ("Sector stocks swing as investors weigh rates (sample)", "Sample wire", 27)]]}
+        eq = build_equity(q, c, h, l, fund, dets[s], home["quotes"], home["updatedAt"])
+        if eq:
+            write_json(EQUITY_OUT / f"{s}.json", eq)
+            written.add(f"{s}.json")
+    remove_stale(written)
 
 
 if __name__ == "__main__":

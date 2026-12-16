@@ -60,6 +60,8 @@ The Refresh button and editing My list ask GitHub to do things for you, so the a
 - **Refresh** asks GitHub to fetch new data right away. New numbers show up in 1 to 2 minutes; the app checks every 15 seconds and updates itself.
 - **Search** finds anything the app already tracks. For a new symbol, tap **Add to My list** (Canadian stocks end in `.TO`, e.g. `BNS.TO`).
 - **My list › Edit** to reorder, remove or add symbols.
+- **Equity tab**: pick a stock in Search, tap a row in My list, or tap "Indicators, analysts and news" under the Home chart. It shows the price with its 50 and 200-day averages, technical indicators, the 52-week range, analyst ratings and targets, fair value against industry peers, dividends and news. While you're on Equity, tapping a symbol in either ticker strip opens it there. The star adds or removes the stock from My list.
+- Equity details cover stocks on My list and the Trending list. Prices and indicators update with every run. Analyst ratings, peers and dividends refresh about twice a day, and news for My list every few hours. A newly added stock fills in over the next few runs.
 - Data refreshes on its own every 15 minutes, 9:30 to 4:00 Toronto time on weekdays, plus once in the evening. GitHub sometimes starts scheduled runs a few minutes late.
 
 ## Changing things

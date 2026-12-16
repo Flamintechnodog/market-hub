@@ -17,7 +17,7 @@
     get(k, d) { try { const v = localStorage.getItem('mh.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('mh.' + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } },
   };
-  const S = { data: null, sel: DEFAULT_SEL, range: '1D', tab: 'home', view: 'home', query: '', refreshing: false };
+  const S = { data: null, sel: DEFAULT_SEL, range: '1D', tab: 'home', view: 'home', query: '', refreshing: false, eq: null, eqRange: '1Y', layers: { p: true, m50: true, m200: true } };
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -89,7 +89,7 @@
       await new Promise((r) => setTimeout(r, 15000));
       try {
         const d = await loadData();
-        if (d.updatedAt !== before) { S.data = d; renderTop(); toast('Updated.'); return; }
+        if (d.updatedAt !== before) { S.data = d; clearEquityCache(); renderTop(); toast('Updated.'); return; }
       } catch (e) { /* keep waiting */ }
     }
     toast('Still waiting on GitHub. Check back in a minute.');
@@ -126,6 +126,7 @@
     if (S.view === 'search') { m.innerHTML = searchView(); const i = $('q'); i.value = S.query; i.focus(); return; }
     if (S.tab === 'home') m.innerHTML = homeView();
     else if (S.tab === 'list') m.innerHTML = listTab();
+    else if (S.tab === 'equity') m.innerHTML = equityView();
     else m.innerHTML = placeholder(S.tab);
     updateDots();
   }
@@ -158,6 +159,7 @@
       </svg>
       <div class="ranges">${RANGES.map((r) => `<button data-range="${r}" aria-pressed="${r === S.range}">${r}</button>`).join('')}</div>
       <div class="stats">${stats.map(([k, v]) => `<div><div class="lbl">${k}</div><div class="v num">${v}</div></div>`).join('')}</div>
+      ${q.kind !== 'index' ? `<button class="details-link" data-eq="${esc(s)}">Indicators, analysts and news<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>` : ''}
     </div>`;
   }
 
@@ -187,13 +189,13 @@
     }).join('');
   }
 
-  function listRows(limit) {
+  function listRows(limit, attr = 'data-sel') {
     const d = S.data;
     const rows = d.watchlist.map((s) => d.quotes[s]).filter(Boolean).sort((a, b) => (b.changePct || 0) - (a.changePct || 0));
     if (!rows.length) return '<div class="empty">Your list is empty. Tap Edit to add symbols.</div>';
     return rows.slice(0, limit || rows.length).map((q) => {
       const c = (q.changePct || 0) < 0 ? DN : UP;
-      return `<button class="row" data-sel="${esc(q.symbol)}"><div><div class="sym">${esc(q.display)}</div><div class="nm">${esc(q.name)}</div></div>
+      return `<button class="row" ${attr}="${esc(q.symbol)}"><div><div class="sym">${esc(q.display)}</div><div class="nm">${esc(q.name)}</div></div>
         ${spark((d.charts[q.symbol] || {})['1M'], c)}
         <div class="px"><div class="num">${money(q)}</div><span class="badge num" style="background:${c}">${pct(q.changePct)}</span></div></button>`;
     }).join('');
@@ -212,13 +214,12 @@
 
   function listTab() {
     return `${statusRow()}<div class="sec-head" style="margin-top:16px"><h2 style="font-size:26px">My list</h2><button data-act="edit">Edit</button></div>
-      <div class="list">${listRows()}</div>
-      <div class="note">Tap a row to chart it on Home. The full My list screen (groups, sorting, alerts) comes in stage 3.</div>`;
+      <div class="list">${listRows(0, 'data-eq')}</div>
+      <div class="note">Tap a row to open it in Equity. The full My list screen (groups, sorting, alerts) comes in stage 3.</div>`;
   }
 
   function placeholder(tab) {
     const info = {
-      equity: ['Equity', 'Stage 2', ['Price chart with 50 and 200-day averages', 'Technical indicators', 'Analyst consensus, targets and fair value vs peers', 'Dividends and news']],
       etfs: ['ETFs', 'Stage 4', ['ETF screener with holdings, sectors, MER and returns', 'Portfolio builder with blended stats and saved mixes']],
       rotation: ['Sector rotation', 'Stage 5', ['Your top 4 holdings and swap rules', 'Rotation graph and sector rankings', 'Review log']],
     }[tab];
@@ -234,11 +235,195 @@
     const d = S.data, qy = S.query.trim().toUpperCase();
     const all = Object.values(d.quotes);
     const hits = qy ? all.filter((q) => q.symbol.toUpperCase().includes(qy) || q.display.toUpperCase().includes(qy) || (q.name || '').toUpperCase().includes(qy)).slice(0, 25) : all.filter((q) => d.watchlist.includes(q.symbol));
-    const rows = hits.map((q) => `<button class="row" data-sel="${esc(q.symbol)}"><div><div class="sym">${esc(q.display)} <span class="lbl" style="font-weight:500">${esc(q.kind === 'index' ? 'Index' : q.kind === 'etf' ? 'ETF' : 'Stock')}</span></div><div class="nm">${esc(q.name)}${q.exchange ? ' · ' + esc(q.exchange) : ''}</div></div><span></span><div class="px"><div class="num">${money(q)}</div><div class="num ${cls(q.changePct)}" style="font-size:12px;font-weight:600">${pct(q.changePct)}</div></div></button>`).join('');
+    const rows = hits.map((q) => `<button class="row" ${q.kind === 'index' ? 'data-sel' : 'data-eq'}="${esc(q.symbol)}"><div><div class="sym">${esc(q.display)} <span class="lbl" style="font-weight:500">${esc(q.kind === 'index' ? 'Index' : q.kind === 'etf' ? 'ETF' : 'Stock')}</span></div><div class="nm">${esc(q.name)}${q.exchange ? ' · ' + esc(q.exchange) : ''}</div></div><span></span><div class="px"><div class="num">${money(q)}</div><div class="num ${cls(q.changePct)}" style="font-size:12px;font-weight:600">${pct(q.changePct)}</div></div></button>`).join('');
     const exact = qy && all.some((q) => q.symbol.toUpperCase() === qy || q.display.toUpperCase() === qy);
     const add = qy && !exact && /^[A-Z0-9.^-]{1,12}$/.test(qy)
       ? `<div class="card"><div style="font-weight:700">Track ${esc(qy)}?</div><p class="lbl" style="font-size:13px;margin:6px 0 12px">Add it to My list and its data arrives with the next update, in about 2 minutes. Canadian stocks need .TO at the end (for example BNS.TO).</p><button class="pill-btn" data-add="${esc(qy)}">Add ${esc(qy)} to My list</button></div>` : '';
     return `<div class="lbl" style="margin:18px 18px 0">${qy ? 'Results' : 'My list'}</div>${rows ? `<div class="list">${rows}</div>` : (qy ? '<div class="empty">Nothing tracked matches yet.</div>' : '')}${add}`;
+  }
+
+  // ---------- equity tab
+  const eqCache = {};
+  const EQ_RANGES = { '1M': 21, '3M': 63, '6M': 126, '1Y': 252, '2Y': 504 };
+  const LAYERS = [['p', 'Price', '#7FB2FF'], ['m50', '50-day', '#F5B83D'], ['m200', '200-day', '#C4A3FF']];
+  const cur = (e) => e.kind === 'index' ? '' : e.currency === 'USD' ? 'US$' : '$';
+  const shortDate = (iso) => { if (!iso) return '—'; const d = new Date(iso + (iso.length === 10 ? 'T12:00:00' : '')); return d.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }); };
+  const longDate = (iso) => { const d = new Date(iso + 'T12:00:00'); return d.toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' }); };
+  const tagPill = (kind) => `tag-pill ${kind}`;
+
+  function defaultEquity() {
+    const d = S.data;
+    return d.watchlist.find((s) => d.quotes[s] && d.quotes[s].kind !== 'index') || d.trending[0] || null;
+  }
+  function openEquity(sym) {
+    S.eq = sym; store.set('eq', sym);
+    S.tab = 'equity'; S.view = 'home';
+    renderTabs(); render(); $('main').scrollTop = 0;
+  }
+  async function loadEquity(sym) {
+    if (eqCache[sym] !== undefined || eqCache['loading:' + sym]) return;
+    eqCache['loading:' + sym] = true;
+    try {
+      const res = await fetch('data/equity/' + encodeURIComponent(sym) + '.json?t=' + encodeURIComponent(S.data.updatedAt), { cache: 'no-store' });
+      eqCache[sym] = res.ok ? await res.json() : null;
+    } catch (e) { eqCache[sym] = null; }
+    delete eqCache['loading:' + sym];
+    if (S.tab === 'equity' && S.eq === sym && S.view === 'home') render();
+  }
+  function clearEquityCache() { Object.keys(eqCache).forEach((k) => { if (!k.startsWith('loading:')) delete eqCache[k]; }); }
+
+  function equityView() {
+    if (!S.eq || !S.data.quotes[S.eq]) S.eq = store.get('eq', '') && S.data.quotes[store.get('eq', '')] ? store.get('eq', '') : defaultEquity();
+    const sym = S.eq;
+    if (!sym) return `<div class="placeholder"><h2>Equity</h2><p class="muted">Search for a stock with the magnifying glass to see its details here.</p></div>`;
+    const e = eqCache[sym];
+    if (e === undefined) { loadEquity(sym); return '<div class="loading">Loading ' + esc(S.data.quotes[sym].display) + '…</div>'; }
+    if (e === null) {
+      const q = S.data.quotes[sym];
+      return `${eqHeader(q, q)}<div class="card"><b>Details are on their way.</b><p class="lbl" style="font-size:13px;margin:6px 0 0">${esc(q.display)} was just added, so its chart, indicators and analyst data arrive with the next update. ${q.kind === 'index' ? 'Indexes are charted on Home.' : 'Tap Refresh on Home to fetch them now.'}</p></div>`;
+    }
+    const q = Object.assign({}, e, S.data.quotes[sym] || {});
+    return eqHeader(q, e) + eqChart(e, q) + eqTech(e, q) + eq52(q) + eqAnalyst(e, q) + eqPeers(e) + eqDividends(e, q) + eqNews(e) +
+      (e.kind !== 'etf' && !e.detailsAt ? `<div class="card"><b>More on the way.</b><p class="lbl" style="font-size:13px;margin:6px 0 0">Analyst ratings, peers, dividends and news for ${esc(e.display)} arrive within the next few updates.</p></div>` : '') +
+      `<div class="footer"><span>Data from Yahoo Finance, delayed. Indicators and analyst views are information, not advice.</span></div>`;
+  }
+
+  function eqHeader(q, e) {
+    const inList = S.data.watchlist.includes(q.symbol);
+    return `<div class="eq-head"><div><h1>${esc(q.display)}</h1>
+      <div class="lbl" style="font-size:13px;margin-top:4px">${esc([q.name, q.exchange, q.currency].filter(Boolean).join(' · '))}</div>
+      ${e.industry ? `<div class="chip">${esc(e.industry)}</div>` : q.kind === 'etf' ? '<div class="chip">ETF</div>' : ''}</div>
+      <div class="eq-price"><div><div class="num" style="font-size:26px;font-weight:700">${fmt(q.price)}</div><div class="num ${cls(q.changePct)}" style="font-size:14px;font-weight:600">${signed(q.change)} (${pct(q.changePct)})</div></div>
+      <button class="star" data-act="star" aria-pressed="${inList}" aria-label="${inList ? 'Remove ' + esc(q.display) + ' from' : 'Add ' + esc(q.display) + ' to'} My list"><svg width="20" height="20" viewBox="0 0 24 24" fill="${inList ? '#7FB2FF' : 'none'}" stroke="#7FB2FF" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg></button></div></div>`;
+  }
+
+  function eqChart(e, q) {
+    const c = e.chart, n = c.close.length, span = Math.min(EQ_RANGES[S.eqRange] || 252, n);
+    const s0 = n - span, P = c.close.slice(s0), A = c.ma50.slice(s0), B = c.ma200.slice(s0), D = c.dates.slice(s0);
+    const W = Math.max(260, Math.min(window.innerWidth, 520) - 72), H = 190;
+    const vis = P.concat(S.layers.m50 ? A : [], S.layers.m200 ? B : []).filter((v) => v != null);
+    const lo = Math.min(...vis), hi = Math.max(...vis), rng = hi - lo || 1;
+    const X = (i) => (i * W / (span - 1 || 1)), Y = (v) => (H - 6 - (v - lo) / rng * (H - 14));
+    const line = (arr) => arr.map((v, i) => v == null ? null : X(i).toFixed(1) + ',' + Y(v).toFixed(1)).filter(Boolean).join(' ');
+    const marks = [];
+    for (let i = 1; i < span; i++) {
+      if ([A[i - 1], B[i - 1], A[i], B[i]].some((v) => v == null)) continue;
+      if (A[i - 1] < B[i - 1] && A[i] >= B[i]) marks.push({ i, label: 'Golden cross', color: UP });
+      if (A[i - 1] > B[i - 1] && A[i] <= B[i]) marks.push({ i, label: 'Death cross', color: DN });
+    }
+    const showMarks = S.layers.m50 && S.layers.m200;
+    const last = marks[marks.length - 1];
+    let tip = '';
+    if (showMarks && last) {
+      const x = X(last.i), y = Y(A[last.i]);
+      tip = `<div class="cross-tip" style="top:${Math.max(y - 46, 0).toFixed(0)}px;left:${Math.min(Math.max(x - 80, 0), W - 180).toFixed(0)}px"><span style="background:${last.color}"></span><b>${last.label}</b><span class="muted">${shortDate(D[last.i])}</span></div>`;
+    }
+    const pl = line(P);
+    return `<div class="card">
+      <div class="layers">${LAYERS.map(([k, label, color]) => `<button data-layer="${k}" aria-pressed="${!!S.layers[k]}"><span style="background:${color}"></span>${label}</button>`).join('')}</div>
+      <div style="position:relative;margin-top:12px">
+      <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;width:100%;height:auto" role="img" aria-label="${esc(e.display)} price with 50 and 200-day moving averages, ${S.eqRange}">
+        ${[0.25, 0.5, 0.75].map((f) => `<line x1="0" y1="${H * f}" x2="${W}" y2="${H * f}" stroke="#222A35" stroke-dasharray="3 4"/>`).join('')}
+        ${S.layers.p && pl ? `<polygon points="${pl} ${W},${H} 0,${H}" fill="#7FB2FF" fill-opacity="0.10"/><polyline points="${pl}" fill="none" stroke="#7FB2FF" stroke-width="2" stroke-linejoin="round"/>` : ''}
+        ${S.layers.m50 ? `<polyline points="${line(A)}" fill="none" stroke="#F5B83D" stroke-width="1.8" stroke-linejoin="round"/>` : ''}
+        ${S.layers.m200 ? `<polyline points="${line(B)}" fill="none" stroke="#C4A3FF" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="5 3"/>` : ''}
+        ${showMarks ? marks.map((m) => `<circle cx="${X(m.i).toFixed(1)}" cy="${Y(A[m.i]).toFixed(1)}" r="8" fill="none" stroke="${m.color}" stroke-width="2"/><circle cx="${X(m.i).toFixed(1)}" cy="${Y(A[m.i]).toFixed(1)}" r="3.5" fill="${m.color}"/>`).join('') : ''}
+      </svg>${tip}</div>
+      <div class="axis lbl"><span>${D.length ? longDate(D[0]) : ''}</span><span>${D.length ? longDate(D[D.length - 1]) : ''}</span></div>
+      <div class="ranges">${Object.keys(EQ_RANGES).map((r) => `<button data-eqr="${r}" aria-pressed="${r === S.eqRange}">${r}</button>`).join('')}</div>
+      <div class="stats"><div><div class="lbl">Price</div><div class="v num" style="color:#7FB2FF">${fmt(q.price)}</div></div>
+      <div><div class="lbl">50-day MA</div><div class="v num" style="color:#F5B83D">${fmt(e.tech.ma50)}</div></div>
+      <div><div class="lbl">200-day MA</div><div class="v num" style="color:#C4A3FF">${fmt(e.tech.ma200)}</div></div></div>
+      ${n < 200 ? '<div class="note" style="margin:10px 0 0">Less than 200 days of history, so the 200-day average is incomplete.</div>' : ''}
+    </div>`;
+  }
+
+  function eqTech(e, q) {
+    const t = e.tech, rows = [];
+    const p = q.price;
+    if (t.rsi != null) rows.push(['RSI (14)', t.rsi >= 70 ? [fmt(t.rsi, 1) + ', 70 and up is often called overbought', 'Above 70', 'up'] : t.rsi <= 30 ? [fmt(t.rsi, 1) + ', 30 and below is often called oversold', 'Below 30', 'down'] : [fmt(t.rsi, 1) + ', overbought starts at 70', 'Mid-range', 'mid']]);
+    if (t.macd != null) {
+      const when = t.macdCrossDays != null && t.macdCrossDays <= 30 ? `Crossed ${t.macdAbove ? 'above' : 'below'} signal ${t.macdCrossDays === 1 ? 'yesterday' : t.macdCrossDays + ' days ago'}` : `MACD ${fmt(t.macd, 2)} vs signal ${fmt(t.macdSignal, 2)}`;
+      rows.push(['MACD', [when, t.macdAbove ? 'Above signal' : 'Below signal', t.macdAbove ? 'up' : 'down']]);
+    }
+    const vs = (m) => (p / m - 1) * 100;
+    if (t.ma50) rows.push(['MA 50', ['Price ' + pct(vs(t.ma50)) + ' vs 50-day', p >= t.ma50 ? 'Above' : 'Below', p >= t.ma50 ? 'up' : 'down']]);
+    if (t.ma200 && e.chart.close.length >= 200) rows.push(['MA 200', ['Price ' + pct(vs(t.ma200)) + ' vs 200-day', p >= t.ma200 ? 'Above' : 'Below', p >= t.ma200 ? 'up' : 'down']]);
+    if (t.stochK != null) rows.push(['Stochastic', [`%K ${fmt(t.stochK, 0)}, %D ${fmt(t.stochD, 0)}`, t.stochK >= 80 ? 'Above 80' : t.stochK <= 20 ? 'Below 20' : 'Mid-range', t.stochK >= 80 ? 'up' : t.stochK <= 20 ? 'down' : 'mid']]);
+    if (t.adx != null) rows.push(['ADX', [fmt(t.adx, 1) + ', above 25 means a strong trend', t.adx >= 25 ? 'Strong trend' : t.adx >= 20 ? 'Building' : 'Weak trend', t.adx >= 25 ? 'up' : 'mid']]);
+    const nUp = rows.filter((r) => r[1][2] === 'up').length, nDn = rows.filter((r) => r[1][2] === 'down').length, nMid = rows.length - nUp - nDn;
+    const sum = [nUp && nUp + ' above', nMid && nMid + ' mid-range', nDn && nDn + ' below'].filter(Boolean).join(' · ');
+    return `<div class="sec-head wrap"><h2>Technical indicators</h2><span class="sum">${sum}</span></div>
+      <div class="card tech">${rows.map(([name, [val, state, d]]) => `<div><div class="tech-top"><b>${name}</b><span class="${tagPill(d)}">${state}</span></div><div class="num tech-val">${esc(val)}</div></div>`).join('')}</div>`;
+  }
+
+  function eq52(q) {
+    if (!q.high52 || !q.low52) return '';
+    const pos = Math.min(Math.max((q.price - q.low52) / ((q.high52 - q.low52) || 1) * 100, 0), 100);
+    const off = (q.price / q.high52 - 1) * 100;
+    return `<div class="sec-head"><h2>52-week range</h2></div><div class="card">
+      <div class="track"><div class="fill" style="width:${pos.toFixed(1)}%"></div><div class="now-lbl num" style="left:${pos.toFixed(1)}%">${fmt(q.price)}</div><div class="knob" style="left:${pos.toFixed(1)}%"></div></div>
+      <div class="trio"><div><div class="lbl">52-wk low</div><div class="num">${fmt(q.low52)}</div></div><div style="text-align:center"><div class="lbl">From high</div><div class="num ${off < -0.05 ? 'down' : 'up'}">${off > -0.05 ? 'At the high' : pct(off)}</div></div><div style="text-align:right"><div class="lbl">52-wk high</div><div class="num">${fmt(q.high52)}</div></div></div></div>`;
+  }
+
+  function eqAnalyst(e, q) {
+    const a = e.analyst; if (!a) return '';
+    const names = { strong_buy: 'Strong buy', buy: 'Buy', hold: 'Hold', underperform: 'Underperform', sell: 'Sell', strong_sell: 'Strong sell' };
+    let label = names[a.recKey];
+    if (!label && a.recMean) label = a.recMean <= 1.5 ? 'Strong buy' : a.recMean <= 2.5 ? 'Buy' : a.recMean <= 3.5 ? 'Hold' : 'Sell';
+    const tone = !label ? 'mid' : /buy/i.test(label) ? 'up' : /hold/i.test(label) ? 'mid' : 'down';
+    const C = a.counts, keys = [['strongBuy', 'Strong buy', '#2FBF7F'], ['buy', 'Buy', '#7FD8A8'], ['hold', 'Hold', '#E8C547'], ['sell', 'Sell', '#F0A07A'], ['strongSell', 'Strong sell', '#E8645A']];
+    const total = C ? keys.reduce((s, [k]) => s + (C[k] || 0), 0) : 0;
+    const n = total || a.n;
+    const line = total ? `${C.strongBuy + C.buy} of ${total} analysts rate it a Buy or Strong buy.${a.recMean ? ` Average rating ${fmt(a.recMean, 1)} on a 1 (Strong buy) to 5 (Sell) scale.` : ''}` : `Based on ${a.n || 'several'} analysts.${a.recMean ? ` Average rating ${fmt(a.recMean, 1)} on a 1 (Strong buy) to 5 (Sell) scale.` : ''}`;
+    let target = '';
+    if (a.mean) {
+      const up = (a.mean / q.price - 1) * 100;
+      const lo = Math.min(a.low || a.mean, q.price), hi = Math.max(a.high || a.mean, q.price), r = (hi - lo) || 1;
+      const at = (v) => ((v - lo) / r * 92 + 4).toFixed(1) + '%';
+      target = `<div class="target"><div class="row-between"><b>12-month price target</b><span class="num ${cls(up)}" style="font-weight:700">${fmt(a.mean)} (${pct(up)})</span></div>
+        <div class="track thin"><div class="fill green"></div><div class="now-lbl small" style="left:${at(q.price)}">Now ${fmt(q.price)}</div><div class="now-tick" style="left:${at(q.price)}"></div><div class="knob small ${up < 0 ? 'neg' : ''}" style="left:${at(a.mean)}"></div></div>
+        <div class="trio"><div><div class="lbl">Low</div><div class="num">${fmt(a.low)}</div></div><div style="text-align:center"><div class="lbl">Average</div><div class="num ${cls(up)}">${fmt(a.mean)}</div></div><div style="text-align:right"><div class="lbl">High</div><div class="num">${fmt(a.high)}</div></div></div></div>`;
+    }
+    return `<div class="sec-head"><h2>Analyst consensus</h2>${n ? `<span class="lbl">${n} analysts</span>` : ''}</div><div class="card">
+      ${label ? `<div class="consensus"><div class="big-tag ${tone}">${label}</div><div class="lbl" style="font-size:13px;color:#B7C1CD;line-height:1.45">${line}</div></div>` : ''}
+      ${total ? `<div class="rbar">${keys.filter(([k]) => C[k]).map(([k, , c]) => `<div style="flex:${C[k]} 1 0;background:${c}"></div>`).join('')}</div>
+      <div class="rgrid">${keys.map(([k, l]) => `<div><div class="num" style="font-weight:700">${C[k] || 0}</div><div class="lbl">${l}</div></div>`).join('')}</div>` : ''}
+      ${target}</div>`;
+  }
+
+  function eqPeers(e) {
+    const p = e.peers; if (!p) return '';
+    return `<div class="sec-head"><h2>Fair value vs peers</h2><span class="lbl">Upside to target</span></div><div class="card" style="padding:8px 16px">
+      ${p.list.map((r) => { const u = r.upside; const pos = Math.min(Math.max((40 - u) / 60 * 100, 4), 96); const [tag, d] = u >= 15 ? ['Undervalued', 'up'] : u >= 0 ? ['Fair', 'mid'] : ['Overvalued', 'down'];
+        return `<div class="peer"><div><div style="font-weight:700;font-size:14px;${r.self ? 'color:#7FB2FF' : ''}">${esc(r.display)}</div><div class="num lbl">${(u > 0 ? '+' : '') + fmt(u, 1)}%</div></div>
+        <div class="grad"><div class="knob ring" style="left:${pos.toFixed(1)}%"></div></div><div class="${tagPill(d)} wide">${tag}</div></div>`; }).join('')}
+      <div class="lbl" style="padding:10px 0 4px;line-height:1.45">Peers are picked automatically from the same industry${p.industry ? ' (' + esc(p.industry) + ')' : ''}, largest first. Further left means more room to the average analyst target.</div></div>`;
+  }
+
+  function eqDividends(e, q) {
+    const v = e.dividends; if (!v) return '';
+    if (v.none) return `<div class="sec-head"><h2>Dividends</h2></div><div class="card"><span class="muted">${esc(e.display)} doesn't pay a dividend.</span></div>`;
+    const h = v.history, mx = Math.max(...h.map((x) => x[1])) || 1;
+    const lab = (iso) => { const d = new Date(iso + 'T12:00:00'); const y = "'" + String(d.getFullYear()).slice(2); return v.freq === 'quarterly' ? ['Q' + (Math.floor(d.getMonth() / 3) + 1), y] : [d.toLocaleDateString('en-CA', { month: 'short' }), y]; };
+    const pr = v.payoutRatio, C = 2 * Math.PI * 22, len = pr == null ? 0 : Math.min(pr, 100) / 100 * C;
+    const dp = v.annual < 1 ? 3 : 2;
+    return `<div class="sec-head"><h2>Dividends</h2><span class="lbl">Pays ${esc(v.freq)}</span></div>
+      <div class="card"><div class="row-between"><b>${v.freq === 'quarterly' ? 'Quarterly' : 'Recent'} payouts</b>${v.yield != null ? `<span class="yield num">${fmt(v.yield, 2)}% yield</span>` : ''}</div>
+      <div class="dbars" style="grid-template-columns:repeat(${h.length},minmax(0,1fr))">${h.map((x, i) => `<div><span class="num" style="color:${i === h.length - 1 ? UP : '#B7C1CD'}">${fmt(x[1], x[1] < 1 ? 3 : 2)}</span><div style="height:${Math.max(x[1] / mx * 100, 4).toFixed(0)}px;background:${i === h.length - 1 ? UP : '#D9A21B'}"></div></div>`).join('')}</div>
+      <div class="dlabels" style="grid-template-columns:repeat(${h.length},minmax(0,1fr))">${h.map((x) => { const [a, b] = lab(x[0]); return `<div class="lbl">${a}<br>${b}</div>`; }).join('')}</div></div>
+      <div class="duo"><div class="mini"><b>Annual</b><div class="num" style="font-size:22px;font-weight:700;margin-top:4px">${cur(e)}${fmt(v.annual, dp)}</div><div class="num lbl" style="margin-top:2px;${v.growth5y != null ? 'color:' + (v.growth5y >= 0 ? UP : DN) : ''}">${v.growth5y != null ? pct(v.growth5y) + ' a year, 5-yr avg' : 'Last 12 months'}</div></div>
+      <div class="mini" style="display:flex;align-items:center;gap:12px"><svg width="56" height="56" viewBox="0 0 56 56" role="img" aria-label="Payout ratio ${pr == null ? 'not available' : fmt(pr, 0) + ' percent'}"><circle cx="28" cy="28" r="22" fill="none" stroke="#222A35" stroke-width="8"/>${pr ? `<circle cx="28" cy="28" r="22" fill="none" stroke="${pr > 100 ? DN : UP}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${len.toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 28 28)"/>` : ''}</svg>
+        <div><div class="num" style="font-weight:700">${pr == null ? '—' : fmt(pr, 0) + '% payout'}</div><div class="lbl" style="margin-top:2px">of earnings</div></div></div></div>
+      <div class="card trio3"><div><div class="lbl">Ex-dividend</div><div class="num">${shortDate(v.exDate)}</div></div><div><div class="lbl">Pay date</div><div class="num">${shortDate(v.payDate)}</div></div><div><div class="lbl">Peer avg yield</div><div class="num">${v.peerYield == null ? '—' : fmt(v.peerYield, 2) + '%'}</div></div></div>`;
+  }
+
+  function eqNews(e) {
+    const n = e.news || []; if (!n.length && !e.detailsAt) return '';
+    const col = { Earnings: '#7FB2FF', Analyst: UP, Dividend: UP, Filing: '#B7C1CD', News: '#F5B83D' };
+    const when = (t) => { if (!t) return ''; const m = (Date.now() - new Date(t)) / 60000; if (!(m >= 0)) return ''; return m < 60 ? Math.max(1, Math.round(m)) + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; };
+    return `<div class="sec-head"><h2>News</h2></div><div class="card" style="padding:4px 16px">
+      ${n.length ? n.map((x) => `<a class="news" href="${esc(x.url || '#')}" target="_blank" rel="noopener"><div class="news-meta"><span class="ntag" style="color:${col[x.tag] || '#B7C1CD'}">${esc(x.tag)}</span><span>${esc(x.source)}</span>${when(x.time) ? `<span>· ${when(x.time)}</span>` : ''}</div><div class="news-title">${esc(x.title)}</div></a>`).join('') : '<div class="muted" style="padding:12px 0">No recent news.</div>'}</div>`;
   }
 
   // ---------- sheets
@@ -300,7 +485,11 @@
 
   // ---------- events
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('button, [data-sel]'); if (!t) return;
+    const t = e.target.closest('button, [data-sel], [data-eq]'); if (!t) return;
+    if (t.dataset.eq) { openEquity(t.dataset.eq); return; }
+    if (t.dataset.sel && S.tab === 'equity' && S.view === 'home' && S.data.quotes[t.dataset.sel] && S.data.quotes[t.dataset.sel].kind !== 'index') { openEquity(t.dataset.sel); return; }
+    if (t.dataset.eqr) { S.eqRange = t.dataset.eqr; render(); return; }
+    if (t.dataset.layer) { S.layers[t.dataset.layer] = !S.layers[t.dataset.layer]; render(); return; }
     if (t.dataset.sel) { S.sel = t.dataset.sel; S.range = '1D'; S.view = 'home'; S.tab = 'home'; renderTabs(); render(); $('main').scrollTo({ top: 0, behavior: 'smooth' }); return; }
     if (t.dataset.range) { S.range = t.dataset.range; render(); return; }
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.view = 'home'; renderTabs(); render(); $('main').scrollTop = 0; return; }
@@ -316,12 +505,13 @@
       case 'edit': openEdit(); break;
       case 'save-list': { const extra = ($('addsym').value || '').trim().toUpperCase(); if (extra && !editList.includes(extra)) editList.push(extra); saveList(editList); break; }
       case 'cancel-search': S.view = 'home'; render(); break;
+      case 'star': { const sym = S.eq; if (!sym) break; const inList = S.data.watchlist.includes(sym); saveList(inList ? S.data.watchlist.filter((x) => x !== sym) : S.data.watchlist.concat([sym])); break; }
     }
   });
   $('sheet-backdrop').addEventListener('click', closeSheet);
   document.addEventListener('input', (e) => { if (e.target.id === 'q') { S.query = e.target.value; $('results').innerHTML = searchResults(); } });
   document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState === 'visible' && S.data) { try { const d = await loadData(); if (d.updatedAt !== S.data.updatedAt) { S.data = d; renderTop(); render(); } } catch (e) { /* offline */ } }
+    if (document.visibilityState === 'visible' && S.data) { try { const d = await loadData(); if (d.updatedAt !== S.data.updatedAt) { S.data = d; clearEquityCache(); renderTop(); render(); } } catch (e) { /* offline */ } }
   });
   setInterval(() => { if (S.data && document.visibilityState === 'visible' && S.view === 'home') { const st = document.querySelector('.status span'); if (st) st.textContent = `Updated ${ago(S.data.updatedAt)} · ${marketStatus()}`; } }, 30000);
 

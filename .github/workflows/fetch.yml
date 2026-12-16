@@ -10,6 +10,7 @@ on:
   push:
     paths:
       - "config/**"       # editing My list from the app refreshes data
+      - "scripts/**"      # a new version of the data script rebuilds the data
 
 permissions:
   contents: write
