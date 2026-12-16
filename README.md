@@ -61,11 +61,21 @@ The Refresh button and editing My list ask GitHub to do things for you, so the a
 - **Search** finds anything the app already tracks. For a new symbol, tap **Add to My list** (Canadian stocks end in `.TO`, e.g. `BNS.TO`).
 - **My list › Edit** to reorder, remove or add symbols.
 - **Equity tab**: pick a stock in Search, tap a row in My list, or tap "Indicators, analysts and news" under the Home chart. It shows the price with its 50 and 200-day averages, technical indicators, the 52-week range, analyst ratings and targets, fair value against industry peers, dividends and news. While you're on Equity, tapping a symbol in either ticker strip opens it there. The star adds or removes the stock from My list.
+- **My list tab**: filter by group (grouped automatically by sector, with Banks and ETFs on their own), sort by % change, A to Z or closeness to the 52-week high. Amber notes show your alerts and earnings or ex-dividend dates in the next 3 weeks. The + button opens Search to add a symbol.
+- **Alerts**: tap the bell on a My list row. Choose price above or below, a big daily move, a new 52-week high or low, crossing the 50 or 200-day average, a golden or death cross, RSI above 70 or below 30, a reminder before earnings or the ex-dividend date, or an analyst rating or target change. Each alert fires once or every time, and can stay quiet outside market hours. The bell at the top of My list opens the Alerts screen: setup, an inbox of everything that fired, and all your alerts with pause and delete.
+- Alerts are checked each time the data updates, so they can be up to about 15 minutes behind the market.
 - Equity details cover stocks on My list and the Trending list. Prices and indicators update with every run. Analyst ratings, peers and dividends refresh about twice a day, and news for My list every few hours. A newly added stock fills in over the next few runs.
 - Data refreshes on its own every 15 minutes, 9:30 to 4:00 Toronto time on weekdays, plus once in the evening. GitHub sometimes starts scheduled runs a few minutes late.
 
+## Alerts on your iPhone (ntfy)
+Alerts are sent through ntfy, a free notification app. The topic name works like a password: anyone who knows it can read your alerts.
+1. Install **ntfy** from the App Store. In Market Hub, open **My list › bell › Set up**, copy your topic, then in ntfy tap **+** and subscribe to it.
+2. On GitHub: repository **Settings › Secrets and variables › Actions › New repository secret**. Name `NTFY_TOPIC`, value: your topic.
+3. In Market Hub, tap **Send test**. Fired alerts also appear in the app's inbox, even without ntfy.
+
 ## Changing things
 - **My list**: `config/watchlist.json` (or edit from the app).
+- **Alerts**: `config/alerts.json` (or edit from the app). What fired, and each alert's state, is in `docs/data/alerts.json`.
 - **Index sector weights**: `config/indexes.json`. They're approximate, so update them a few times a year. TSX sectors without their own ETF use a few large stocks as a stand-in.
 - **App icon**: replace the three files in `docs/icons/` with square PNGs of the same sizes (180, 192, 512 pixels), for example a photo of Charlie. Then delete and re-add the Home Screen icon.
 

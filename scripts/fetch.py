@@ -9,7 +9,9 @@ Offline demo data:     python scripts/fetch.py --sample
 """
 import json
 import math
+import os
 import random
+import urllib.request
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -191,6 +193,7 @@ def get_details(symbols, watch, fund, details, industries):
                 d["recs"] = None if etf else get_recs(t)
                 d["divs"] = get_divs(t)
                 d["peers"] = [] if etf else get_peers(s, fund.get(s, {}), industries, now)
+                d.update(get_dates(t))
                 d["fetched"] = now
             d["news"] = get_news(t)
             d["newsFetched"] = now
@@ -200,6 +203,41 @@ def get_details(symbols, watch, fund, details, industries):
                 break
         time.sleep(1.5)
     return details
+
+
+def get_dates(t):
+    """Next earnings date and ex-dividend date, as YYYY-MM-DD."""
+    out = {"earnings": None, "exDiv": None}
+    try:
+        cal = t.calendar or {}
+        today = datetime.now(timezone.utc).date()
+        e = cal.get("Earnings Date") or []
+        e = [x for x in (e if isinstance(e, (list, tuple)) else [e]) if hasattr(x, "isoformat")]
+        e = [x if not hasattr(x, "date") or type(x).__name__ == "date" else x.date() for x in e]
+        future = sorted(x for x in e if x >= today)
+        out["earnings"] = future[0].isoformat() if future else None
+        x = cal.get("Ex-Dividend Date")
+        if hasattr(x, "isoformat"):
+            out["exDiv"] = (x.date() if type(x).__name__ != "date" else x).isoformat()
+    except Exception as e:
+        print("calendar failed:", e)
+    return out
+
+
+GROUP_NAMES = {"Technology": "Tech", "Energy": "Energy", "Financial Services": "Financials",
+               "Communication Services": "Comm.", "Consumer Cyclical": "Cons. disc.",
+               "Consumer Defensive": "Staples", "Healthcare": "Health", "Industrials": "Industrials",
+               "Basic Materials": "Materials", "Real Estate": "Real estate", "Utilities": "Utilities"}
+
+
+def group_of(meta, kind):
+    if kind == "index":
+        return "Indexes"
+    if kind == "etf":
+        return "ETFs"
+    if (meta.get("industry") or "").startswith("Banks"):
+        return "Banks"
+    return GROUP_NAMES.get(meta.get("sector") or "", meta.get("sector") or "Other")
 
 
 def get_recs(t):
@@ -461,6 +499,7 @@ def build_quote(sym, daily, intra, fund, now_et):
         "ytdPct": num(ytd, 2),
         "marketCap": meta.get("marketCap"),
         "pe": num(meta.get("pe"), 1),
+        "group": group_of(meta, kind),
     }
     charts = {
         "1D": one_day or closes[-2:],
@@ -528,11 +567,12 @@ def main(sample=False):
         "charts": charts,
         "indexes": [{"symbol": ix["symbol"], "name": ix["name"], "count": ix["count"],
                      "sectors": sector_moves(ix, quotes)} for ix in indexes],
+        "events": events_for(watch, fund, details),
     }
     write_json(OUT / "home.json", out)
     print("wrote", OUT / "home.json", f"({len(out['quotes'])} symbols)")
 
-    written = set()
+    written, techs = set(), {}
     for s in equity_syms:
         if s not in quotes:
             continue
@@ -541,9 +581,183 @@ def main(sample=False):
         if eq:
             write_json(EQUITY_OUT / f"{s}.json", eq)
             written.add(f"{s}.json")
+            techs[s] = eq["tech"]
     remove_stale(written)
     print(f"wrote {len(written)} equity files")
+    check_alerts(quotes, techs, fund, details)
     return 0
+
+
+# ---------------------------------------------------------------- alerts
+ALERT_TEXT = {
+    "price_above": "Price above {v}", "price_below": "Price below {v}",
+    "move_up": "Up {v}% or more today", "move_down": "Down {v}% or more today",
+    "high52": "New 52-week high", "low52": "New 52-week low",
+    "ma50_cross": "Crosses its 50-day average", "ma200_cross": "Crosses its 200-day average",
+    "golden_cross": "Golden cross", "death_cross": "Death cross",
+    "rsi_high": "RSI above 70", "rsi_low": "RSI below 30",
+    "earnings": "Earnings in {v} days or less", "exdiv": "Ex-dividend in {v} days or less",
+    "analyst": "Analyst rating or target changes",
+}
+
+
+def events_for(symbols, fund, details):
+    """Upcoming earnings and ex-dividend dates for My list."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    out = {}
+    for s in symbols:
+        d, m = details.get(s, {}), fund.get(s, {})
+        ex = d.get("exDiv")
+        if not ex and isinstance(m.get("exDividendDate"), (int, float)):
+            ex = datetime.fromtimestamp(m["exDividendDate"], timezone.utc).date().isoformat()
+        ev = {k: v for k, v in (("earnings", d.get("earnings")), ("exDiv", ex)) if v and v >= today}
+        if ev:
+            out[s] = ev
+    return out
+
+
+def market_open(now_et):
+    m = now_et.hour * 60 + now_et.minute
+    return now_et.weekday() < 5 and 570 <= m < 960
+
+
+def eval_alert(a, q, tech, meta, det, st, today):
+    """Returns (fired, title, body). Updates st in place."""
+    t, v = a.get("type"), a.get("value")
+    p, name = q.get("price"), q.get("display", a.get("symbol"))
+    cp = q.get("changePct")
+    now_txt = f"Now {p:,.2f}" + (f" ({cp:+.2f}% today)" if cp is not None else "")
+    tech = tech or {}
+
+    def level(cond, title):
+        was = st.get("on", False)
+        st["on"] = bool(cond)
+        return (bool(cond) and not was), title, now_txt
+
+    def daily(cond, title):
+        if cond and st.get("day") != today:
+            st["day"] = today
+            return True, title, now_txt
+        return False, "", ""
+
+    def cross(a_val, b_val, want, title):
+        if a_val is None or b_val is None or a_val == b_val:
+            return False, "", ""
+        sign = 1 if a_val > b_val else -1
+        prev = st.get("sign")
+        st["sign"] = sign
+        if prev is None or prev == sign or (want and sign != want):
+            return False, "", ""
+        return True, title.format(dir="above" if sign > 0 else "below"), now_txt
+
+    def soon(date_iso, title):
+        if not date_iso:
+            return False, "", ""
+        days = (datetime.strptime(date_iso, "%Y-%m-%d").date() - datetime.strptime(today, "%Y-%m-%d").date()).days
+        if 0 <= days <= (v or 2) and st.get("key") != date_iso:
+            st["key"] = date_iso
+            when = "today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days"
+            return True, title.format(when=when), f"On {datetime.strptime(date_iso, '%Y-%m-%d').strftime('%b %d').replace(' 0', ' ')}. {now_txt}"
+        return False, "", ""
+
+    if t in ("price_above", "price_below", "move_up", "move_down", "earnings", "exdiv") and not isinstance(v, (int, float)):
+        return False, "", ""
+    if t == "price_above":
+        return level(p is not None and p >= v, f"{name} is above {v:,.2f}")
+    if t == "price_below":
+        return level(p is not None and p <= v, f"{name} is below {v:,.2f}")
+    if t == "move_up":
+        return daily(cp is not None and cp >= v, f"{name} is up {cp or 0:.1f}% today")
+    if t == "move_down":
+        return daily(cp is not None and cp <= -v, f"{name} is down {abs(cp or 0):.1f}% today")
+    if t == "high52":
+        return daily(p is not None and q.get("high52") and p >= q["high52"] * 0.999, f"{name} hit a 52-week high")
+    if t == "low52":
+        return daily(p is not None and q.get("low52") and p <= q["low52"] * 1.001, f"{name} hit a 52-week low")
+    if t == "ma50_cross":
+        return cross(p, tech.get("ma50"), 0, name + " crossed {dir} its 50-day average")
+    if t == "ma200_cross":
+        return cross(p, tech.get("ma200"), 0, name + " crossed {dir} its 200-day average")
+    if t == "golden_cross":
+        return cross(tech.get("ma50"), tech.get("ma200"), 1, name + ": golden cross (50-day moved above 200-day)")
+    if t == "death_cross":
+        return cross(tech.get("ma50"), tech.get("ma200"), -1, name + ": death cross (50-day moved below 200-day)")
+    if t == "rsi_high":
+        r = tech.get("rsi")
+        return level(r is not None and r >= 70, f"{name} RSI is above 70 ({r})")
+    if t == "rsi_low":
+        r = tech.get("rsi")
+        return level(r is not None and r <= 30, f"{name} RSI is below 30 ({r})")
+    if t == "earnings":
+        return soon(det.get("earnings"), name + " reports earnings {when}")
+    if t == "exdiv":
+        ex = det.get("exDiv")
+        return soon(ex, name + " goes ex-dividend {when}")
+    if t == "analyst":
+        rec, tgt = meta.get("recKey"), meta.get("targetMean")
+        prev_rec, prev_tgt = st.get("rec"), st.get("tgt")
+        st["rec"], st["tgt"] = rec, tgt
+        if prev_rec is None and prev_tgt is None:
+            return False, "", ""
+        parts = []
+        nice = lambda k: (k or "none").replace("_", " ")
+        if rec and prev_rec and rec != prev_rec:
+            parts.append(f"rating {nice(prev_rec)} to {nice(rec)}")
+        if tgt and prev_tgt and abs(tgt / prev_tgt - 1) >= 0.05:
+            parts.append(f"average target {prev_tgt:,.2f} to {tgt:,.2f}")
+        if parts:
+            return True, f"{name}: analysts changed " + " and ".join(parts), now_txt
+        return False, "", ""
+    return False, "", ""
+
+
+def send_push(topic, title, body, symbol):
+    server = os.environ.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    click = f"https://{repo.split('/')[0].lower()}.github.io/{repo.split('/')[1]}/#eq={symbol}" if "/" in repo else None
+    msg = {"topic": topic, "title": title, "message": body, "tags": ["chart_with_upwards_trend"]}
+    if click:
+        msg["click"] = click
+    req = urllib.request.Request(server, data=json.dumps(msg).encode(), headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+        return True
+    except Exception as e:
+        print("push failed:", e)
+        return False
+
+
+def check_alerts(quotes, techs, fund, details):
+    rules = load_json(CONFIG / "alerts.json", {}).get("alerts", [])
+    path = OUT / "alerts.json"
+    prev = load_json(path, {})
+    state, log = prev.get("state", {}), prev.get("log", [])
+    topic = os.environ.get("NTFY_TOPIC", "").strip()
+    now_et = datetime.now(ET)
+    today = now_et.date().isoformat()
+    is_open = market_open(now_et)
+    fired = 0
+    for a in rules:
+        aid, sym = a.get("id"), a.get("symbol")
+        if not aid or sym not in quotes or a.get("paused"):
+            continue
+        st = state.setdefault(aid, {})
+        if st.get("done") or (a.get("quiet", True) and not is_open):
+            continue
+        hit, title, body = eval_alert(a, quotes[sym], techs.get(sym), fund.get(sym, {}), details.get(sym, {}), st, today)
+        if not hit:
+            continue
+        fired += 1
+        sent = send_push(topic, title, body, sym) if topic else False
+        log.insert(0, {"alertId": aid, "symbol": sym, "title": title, "body": body,
+                       "time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "sent": sent})
+        st["firedAt"] = log[0]["time"]
+        if a.get("mode", "once") == "once":
+            st["done"] = True
+    ids = {a.get("id") for a in rules}
+    write_json(path, {"updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                      "notify": bool(topic), "state": {k: v for k, v in state.items() if k in ids}, "log": log[:60]})
+    print(f"alerts: {len(rules)} rules, {fired} fired, push {'on' if topic else 'off (no NTFY_TOPIC secret)'}")
 
 
 # ---------------------------------------------------------------- demo data
@@ -589,7 +803,15 @@ def write_sample(watch, indexes):
                         "sectors": [{"name": s["name"], "weight": s["weight"],
                                      "changePct": round(rnd.uniform(-1.4, 1.6), 2) if s.get("tickers") else None}
                                     for s in ix["sectors"]]} for ix in indexes]}
+    sample_groups = {"RY.TO": "Banks", "TD.TO": "Banks", "ENB.TO": "Energy", "SHOP.TO": "Tech", "NVDA": "Tech"}
+    for s, q in quotes.items():
+        q["group"] = "Indexes" if q["kind"] == "index" else "ETFs" if q["kind"] == "etf" else sample_groups.get(s, "Tech")
+    soon = lambda d: (datetime.now(timezone.utc).date() + timedelta(days=d)).isoformat()
+    out["events"] = {"RY.TO": {"exDiv": soon(9)}, "NVDA": {"earnings": soon(12)}}
     write_json(OUT / "home.json", out)
+    write_json(OUT / "alerts.json", {"updatedAt": out["updatedAt"], "notify": False, "state": {}, "log": [
+        {"alertId": "sample1", "symbol": "SHOP.TO", "title": "SHOP is above 170.00 (sample)", "body": "Now 172.84 (+1.89% today)",
+         "time": (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(timespec="seconds"), "sent": False}]})
     write_sample_equity(out, rnd)
     print("wrote sample data")
     return 0

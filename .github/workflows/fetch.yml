@@ -31,6 +31,8 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python scripts/fetch.py
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}   # optional: alerts go to this ntfy topic
       - name: Save the new data
         run: |
           git config user.name "market-data-bot"

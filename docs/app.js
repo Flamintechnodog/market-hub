@@ -68,6 +68,9 @@
   async function boot() {
     try { S.data = await loadData(); } catch (e) { $('main').innerHTML = '<div class="empty">Couldn\'t load market data. Check your connection, then pull down or reopen the app.</div>'; return; }
     renderTop(); renderTabs(); render();
+    const m = location.hash.match(/^#eq=(.+)$/);
+    if (m) { openEquity(decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname); }
+    loadAlerts();
   }
 
   async function refresh() {
@@ -89,7 +92,7 @@
       await new Promise((r) => setTimeout(r, 15000));
       try {
         const d = await loadData();
-        if (d.updatedAt !== before) { S.data = d; clearEquityCache(); renderTop(); toast('Updated.'); return; }
+        if (d.updatedAt !== before) { S.data = d; clearEquityCache(); loadAlerts(true); renderTop(); toast('Updated.'); return; }
       } catch (e) { /* keep waiting */ }
     }
     toast('Still waiting on GitHub. Check back in a minute.');
@@ -210,12 +213,6 @@
       <div class="sec-head"><h2>My list</h2><button data-tab="list">See all</button></div>
       <div class="list">${listRows()}</div>
       <div class="footer"><span>Data from Yahoo Finance, delayed. For personal use.</span><button data-act="settings">Settings</button></div>`;
-  }
-
-  function listTab() {
-    return `${statusRow()}<div class="sec-head" style="margin-top:16px"><h2 style="font-size:26px">My list</h2><button data-act="edit">Edit</button></div>
-      <div class="list">${listRows(0, 'data-eq')}</div>
-      <div class="note">Tap a row to open it in Equity. The full My list screen (groups, sorting, alerts) comes in stage 3.</div>`;
   }
 
   function placeholder(tab) {
@@ -426,6 +423,183 @@
       ${n.length ? n.map((x) => `<a class="news" href="${esc(x.url || '#')}" target="_blank" rel="noopener"><div class="news-meta"><span class="ntag" style="color:${col[x.tag] || '#B7C1CD'}">${esc(x.tag)}</span><span>${esc(x.source)}</span>${when(x.time) ? `<span>· ${when(x.time)}</span>` : ''}</div><div class="news-title">${esc(x.title)}</div></a>`).join('') : '<div class="muted" style="padding:12px 0">No recent news.</div>'}</div>`;
   }
 
+  // ---------- my list tab (stage 3)
+  const ALERT_TYPES = [
+    ['Price', [['price_above', 'Price goes above', 'price'], ['price_below', 'Price goes below', 'price']]],
+    ['Daily move', [['move_up', 'Up this % or more in a day', 'pct'], ['move_down', 'Down this % or more in a day', 'pct']]],
+    ['52-week', [['high52', 'Hits a new 52-week high'], ['low52', 'Hits a new 52-week low']]],
+    ['Technical', [['ma50_cross', 'Crosses its 50-day average'], ['ma200_cross', 'Crosses its 200-day average'], ['golden_cross', 'Golden cross (50-day moves above 200-day)'], ['death_cross', 'Death cross (50-day moves below 200-day)'], ['rsi_high', 'RSI goes above 70'], ['rsi_low', 'RSI goes below 30']]],
+    ['Dates', [['earnings', 'Days before earnings', 'days'], ['exdiv', 'Days before the ex-dividend date', 'days']]],
+    ['Analysts', [['analyst', 'Rating or average target changes']]],
+  ];
+  const TYPE_INFO = Object.fromEntries(ALERT_TYPES.flatMap(([, list]) => list.map(([k, label, unit]) => [k, { label, unit }])));
+  const L = { group: 'All', sort: 'chg', alerts: null, alertsSha: null, feed: null };
+
+  function alertText(a) {
+    const v = a.value;
+    return ({ price_above: 'Above ' + fmt(v), price_below: 'Below ' + fmt(v), move_up: 'Up ' + v + '%+ today', move_down: 'Down ' + v + '%+ today',
+      high52: '52-wk high', low52: '52-wk low', ma50_cross: '50-day cross', ma200_cross: '200-day cross', golden_cross: 'Golden cross', death_cross: 'Death cross',
+      rsi_high: 'RSI above 70', rsi_low: 'RSI below 30', earnings: v + 'd before earnings', exdiv: v + 'd before ex-div', analyst: 'Analyst change' })[a.type] || a.type;
+  }
+  async function loadAlerts(force) {
+    if (L.alerts && !force) return;
+    try {
+      const [cfg, feed] = await Promise.all([
+        fetch('data/alerts.json?t=' + Date.now(), { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).catch(() => null),
+        store.get('token', '') ? gh('/contents/config/alerts.json').catch(() => null) : Promise.resolve(null),
+      ]);
+      L.feed = Object.assign({ log: [], state: {}, notify: false }, cfg || {});
+      if (feed) { L.alerts = JSON.parse(unb64(feed.content)).alerts || []; L.alertsSha = feed.sha; }
+      else if (!L.alerts) L.alerts = store.get('alertsCopy', []);
+      store.set('alertsCopy', L.alerts);
+    } catch (e) { L.alerts = L.alerts || store.get('alertsCopy', []); L.feed = L.feed || { log: [], state: {}, notify: false }; }
+    if (S.tab === 'list') render();
+  }
+  async function saveAlerts(list, msg) {
+    try {
+      let sha = L.alertsSha;
+      if (!sha) { try { sha = (await gh('/contents/config/alerts.json')).sha; } catch (e) { if (e.message === 'not-connected') throw e; } }
+      const res = await gh('/contents/config/alerts.json', { method: 'PUT', body: JSON.stringify({ message: msg || 'Update alerts from the app', content: b64(JSON.stringify({ alerts: list }, null, 2) + '\n'), ...(sha ? { sha } : {}) }) });
+      L.alerts = list; L.alertsSha = res.content.sha; store.set('alertsCopy', list);
+      toast('Alerts saved. They\'re checked on every update.');
+      return true;
+    } catch (e) {
+      if (e.message === 'not-connected') openSettings('Connect GitHub to save alerts.');
+      else if (/409|422/.test(e.message)) { toast('Alerts changed elsewhere. Reloading, try again.'); L.alerts = null; loadAlerts(true); }
+      else toast('Couldn\'t save alerts: ' + e.message);
+      return false;
+    }
+  }
+  const unread = () => { const seen = store.get('alertsSeen', ''); return ((L.feed && L.feed.log) || []).filter((x) => x.time > seen).length; };
+
+  function rowNote(q) {
+    const mine = (L.alerts || []).filter((a) => a.symbol === q.symbol && !a.paused && !((L.feed && L.feed.state[a.id]) || {}).done);
+    if (mine.length) return 'Alert: ' + alertText(mine[0]) + (mine.length > 1 ? ' +' + (mine.length - 1) : '');
+    const ev = (S.data.events || {})[q.symbol] || {};
+    const soon = (iso) => iso && (new Date(iso + 'T12:00:00') - Date.now()) / 864e5 <= 21;
+    if (soon(ev.earnings)) return 'Earnings ' + shortDate(ev.earnings);
+    if (soon(ev.exDiv)) return 'Ex-div ' + shortDate(ev.exDiv);
+    return '';
+  }
+
+  function listTab() {
+    if (S.view === 'alerts') return alertsView();
+    loadAlerts();
+    const d = S.data, all = d.watchlist.map((s) => d.quotes[s]).filter(Boolean);
+    const groups = ['All', ...Array.from(new Set(all.map((q) => q.group || 'Other')))];
+    if (!groups.includes(L.group)) L.group = 'All';
+    let rows = all.filter((q) => L.group === 'All' || (q.group || 'Other') === L.group);
+    const wk = (q) => q.high52 && q.low52 ? (q.price - q.low52) / ((q.high52 - q.low52) || 1) : 0;
+    rows = rows.slice().sort((a, b) => L.sort === 'az' ? a.display.localeCompare(b.display) : L.sort === 'wk' ? wk(b) - wk(a) : (b.changePct || 0) - (a.changePct || 0));
+    const moves = rows.map((q) => q.changePct).filter((v) => v != null);
+    const avg = moves.length ? moves.reduce((a, b) => a + b, 0) / moves.length : null;
+    const by = rows.filter((q) => q.changePct != null).slice().sort((a, b) => b.changePct - a.changePct);
+    const ups = all.filter((q) => (q.changePct || 0) >= 0).length;
+    const n = unread();
+    return `${statusRow()}
+      <div class="list-head"><div><h1>My list</h1><div class="lbl" style="font-size:13px;margin-top:4px">${all.length} symbols · ${ups} up, ${all.length - ups} down today</div></div>
+      <div class="list-actions"><button class="ghost-btn" data-act="edit">Edit</button>
+      <button class="icon-btn" data-act="alerts" aria-label="Alerts${n ? ', ' + n + ' new' : ''}">${BELL}${n ? `<span class="dot">${n > 9 ? '9+' : n}</span>` : ''}</button>
+      <button class="icon-btn primary" data-act="add" aria-label="Add a symbol">+</button></div></div>
+      <div class="chips">${groups.map((g) => `<button data-group="${esc(g)}" aria-pressed="${g === L.group}">${esc(g)} ${g === 'All' ? all.length : all.filter((q) => (q.group || 'Other') === g).length}</button>`).join('')}</div>
+      <div class="sortbar"><span class="lbl">Sort</span><div class="seg">${[['chg', '% change'], ['az', 'A to Z'], ['wk', '52-wk high']].map(([k, l]) => `<button data-sort="${k}" aria-pressed="${k === L.sort}">${l}</button>`).join('')}</div></div>
+      ${by.length ? `<div class="card trio3"><div><div class="lbl">Average today</div><div class="num ${cls(avg)}" style="font-size:17px;font-weight:700">${pct(avg)}</div></div>
+        <div><div class="lbl">Best</div><div class="num">${esc(by[0].display)} ${pct(by[0].changePct)}</div></div><div><div class="lbl">Worst</div><div class="num">${esc(by[by.length - 1].display)} ${pct(by[by.length - 1].changePct)}</div></div></div>` : ''}
+      <div class="list wl">${rows.length ? rows.map((q) => { const c = (q.changePct || 0) < 0 ? DN : UP; const note = rowNote(q); const has = (L.alerts || []).some((a) => a.symbol === q.symbol && !a.paused);
+        return `<div class="wl-row"><button class="wl-main" data-eq="${esc(q.symbol)}"><div class="wl-id"><div class="sym">${esc(q.display)}</div><div class="nm">${esc(q.name)}</div>
+          <div class="wk"><span>52w</span><div class="wk-bar"><div style="left:${(Math.min(Math.max(wk(q), 0), 1) * 100).toFixed(0)}%"></div></div></div>${note ? `<div class="amber">${esc(note)}</div>` : ''}</div>
+          ${spark((d.charts[q.symbol] || {})['1M'], c, 56, 24)}<div class="px"><div class="num">${money(q)}</div><span class="badge num" style="background:${c}">${pct(q.changePct)}</span></div></button>
+          <button class="bell${has ? ' on' : ''}" data-bell="${esc(q.symbol)}" aria-label="Alerts for ${esc(q.display)}">${BELL}</button></div>`; }).join('') : '<div class="empty">Nothing in this group.</div>'}</div>
+      <div class="note">Tap a row to open it in Equity, or the bell to set alerts. Amber notes are your alerts and upcoming dates.</div>`;
+  }
+  const BELL = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg>';
+
+  // alert sheet for one symbol
+  let draft = null;
+  function openAlertSheet(sym) {
+    draft = { symbol: sym, type: 'price_above', value: '', mode: 'once', quiet: true };
+    drawAlertSheet();
+  }
+  function drawAlertSheet() {
+    const q = S.data.quotes[draft.symbol] || { display: draft.symbol, price: null };
+    const mine = (L.alerts || []).filter((a) => a.symbol === draft.symbol);
+    const info = TYPE_INFO[draft.type];
+    const hint = info.unit === 'price' ? `Now ${fmt(q.price)}` : info.unit === 'pct' ? 'For example 3' : info.unit === 'days' ? 'For example 2' : '';
+    openSheet(`<h2>Alerts for ${esc(q.display)}</h2>
+      ${mine.length ? `<div class="alist">${mine.map((a) => alertRow(a)).join('')}</div>` : '<p>No alerts yet for this symbol.</p>'}
+      <label for="atype">New alert</label><select id="atype">${ALERT_TYPES.map(([g, list]) => `<optgroup label="${g}">${list.map(([k, l]) => `<option value="${k}" ${k === draft.type ? 'selected' : ''}>${l}</option>`).join('')}</optgroup>`).join('')}</select>
+      ${info.unit ? `<label for="aval">${info.unit === 'price' ? 'Price' : info.unit === 'pct' ? 'Percent' : 'Days before'}</label><input id="aval" type="text" inputmode="decimal" autocomplete="off" placeholder="${hint}" value="${esc(draft.value)}">` : ''}
+      <div class="seg" style="margin-top:14px"><button data-mode="once" aria-pressed="${draft.mode === 'once'}">Once</button><button data-mode="every" aria-pressed="${draft.mode === 'every'}">Every time</button></div>
+      <label class="check"><input id="aquiet" type="checkbox" ${draft.quiet ? 'checked' : ''}> Quiet outside market hours</label>
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="close">Done</button><button class="pill-btn" data-act="add-alert">Add alert</button></div>`);
+  }
+  function alertRow(a) {
+    const st = (L.feed && L.feed.state[a.id]) || {};
+    const status = a.paused ? 'Paused' : st.done ? 'Fired' : a.mode === 'every' ? 'Every time' : 'Once';
+    return `<div class="arow"><div><b>${esc((S.data.quotes[a.symbol] || {}).display || a.symbol)}</b> ${esc(alertText(a))}<div class="lbl">${status}${a.quiet !== false ? ' · quiet after hours' : ''}${st.firedAt ? ' · last fired ' + esc(ago(st.firedAt)) : ''}</div></div>
+      <span class="ctrl"><button data-apause="${esc(a.id)}" aria-label="${a.paused || st.done ? 'Turn on' : 'Pause'}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${a.paused || st.done ? '<path d="M7 4l13 8-13 8z"/>' : '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>'}</svg></button><button data-adel="${esc(a.id)}" aria-label="Delete alert" style="color:#FF8A7A">×</button></span></div>`;
+  }
+  function readDraft() {
+    const t = $('atype'), v = $('aval'), qt = $('aquiet');
+    if (t) draft.type = t.value;
+    if (v) draft.value = v.value.trim();
+    if (qt) draft.quiet = qt.checked;
+  }
+  async function addAlert() {
+    readDraft();
+    const unit = TYPE_INFO[draft.type].unit;
+    const val = unit ? parseFloat(draft.value.replace(',', '.')) : null;
+    if (unit && !(val > 0)) { toast('Enter a number for this alert.'); return; }
+    if (!L.alerts) await loadAlerts(true);
+    const a = { id: Math.random().toString(36).slice(2, 10), symbol: draft.symbol, type: draft.type, ...(unit ? { value: val } : {}), mode: draft.mode, quiet: draft.quiet, created: new Date().toISOString().slice(0, 10) };
+    if (await saveAlerts((L.alerts || []).concat([a]), `Add alert: ${a.symbol} ${alertText(a)}`)) { draft.value = ''; drawAlertSheet(); render(); }
+  }
+  async function changeAlert(id, fn, msg) {
+    if (!L.alerts) await loadAlerts(true);
+    const list = fn(L.alerts.slice());
+    if (await saveAlerts(list, msg)) { if (!$('sheet').hidden && draft) drawAlertSheet(); render(); }
+  }
+  function toggleAlert(id) {
+    const st = (L.feed && L.feed.state[id]) || {};
+    changeAlert(id, (list) => list.map((a) => {
+      if (a.id !== id) return a;
+      // a fired one-time alert comes back as a new alert, so it can fire again
+      if (st.done) return { ...a, id: Math.random().toString(36).slice(2, 10), paused: false };
+      return { ...a, paused: !a.paused };
+    }), 'Pause or resume an alert');
+  }
+
+  // alerts screen
+  function alertsView() {
+    loadAlerts();
+    const f = L.feed || { log: [], state: {} }, list = L.alerts || [];
+    const topic = store.get('ntfyTopic', '') || (() => { const t = 'mh-' + Array.from(crypto.getRandomValues(new Uint8Array(12))).map((b) => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join(''); store.set('ntfyTopic', t); return t; })();
+    store.set('alertsSeen', (f.log[0] || {}).time || store.get('alertsSeen', ''));
+    const by = {};
+    list.forEach((a) => { (by[a.symbol] = by[a.symbol] || []).push(a); });
+    return `<div class="list-head"><div><button class="back" data-act="close-alerts" style="margin:0 0 10px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>My list</button><h1>Alerts</h1></div></div>
+      <div class="card"><div class="row-between"><b>Notifications on your iPhone</b><span class="${f.notify ? 'tag-pill up' : 'tag-pill mid'}">${f.notify ? 'On' : 'Not set up'}</span></div>
+        ${f.notify ? '<p class="lbl" style="font-size:13px;margin:8px 0 0">Alerts are sent to the ntfy app on your phone. They\'re checked about every 15 minutes while markets are open.</p>' : ''}
+        <details ${f.notify ? '' : 'open'}><summary>${f.notify ? 'Setup steps' : 'Set up in 3 steps'}</summary><ol class="steps">
+          <li>Install the free <b>ntfy</b> app from the App Store. Open it, tap <b>+</b>, and subscribe to this topic:<div class="topic"><code>${esc(topic)}</code><button class="pill-btn ghost small" data-act="copy-topic">Copy</button></div></li>
+          <li>On GitHub, open your repository's <b>Settings › Secrets and variables › Actions</b>, tap <b>New repository secret</b>. Name: <code>NTFY_TOPIC</code>. Secret: the same topic. Save.</li>
+          <li>Tap <b>Send test</b>. A notification should appear on your phone within a few seconds.</li></ol>
+          <button class="pill-btn ghost" data-act="test-push" style="width:100%">Send test</button>
+          <p class="lbl" style="margin:10px 0 0">The topic works like a password: anyone who knows it can read your alerts, so keep it private.</p></details></div>
+      <div class="sec-head"><h2>Inbox</h2>${f.log.length ? `<span class="lbl">${f.log.length} recent</span>` : ''}</div>
+      <div class="card" style="padding:4px 16px">${f.log.length ? f.log.slice(0, 30).map((x) => `<button class="inbox" data-eq="${esc(x.symbol)}"><div class="row-between"><b>${esc(x.title)}</b></div><div class="lbl">${esc(x.body)} · ${esc(ago(x.time))}${x.sent === false && f.notify ? ' · not delivered' : ''}</div></button>`).join('') : '<div class="muted" style="padding:12px 0">Nothing has fired yet. Fired alerts appear here even if you miss the notification.</div>'}</div>
+      <div class="sec-head"><h2>Your alerts</h2><span class="lbl">${list.length} total</span></div>
+      <div class="card" style="padding:4px 16px">${list.length ? Object.keys(by).map((s) => by[s].map((a) => alertRow(a)).join('')).join('') : '<div class="muted" style="padding:12px 0">No alerts yet. Tap the bell on a row in My list to add one.</div>'}</div>
+      <div class="note">Alerts are checked each time the data updates: about every 15 minutes on weekdays while markets are open, and once in the evening. "Quiet outside market hours" holds an alert until the next market-hours check.</div>`;
+  }
+  async function testPush() {
+    const topic = store.get('ntfyTopic', '');
+    try {
+      const r = await fetch('https://ntfy.sh/', { method: 'POST', body: JSON.stringify({ topic, title: 'Market Hub test', message: 'Notifications are working.', tags: ['dog'] }) });
+      toast(r.ok ? 'Test sent. Check your phone.' : 'ntfy said ' + r.status);
+    } catch (e) { toast('Couldn\'t reach ntfy. Check your connection.'); }
+  }
+
   // ---------- sheets
   function openSheet(html) { $('sheet').innerHTML = html; $('sheet').hidden = false; $('sheet-backdrop').hidden = false; }
   function closeSheet() { $('sheet').hidden = true; $('sheet-backdrop').hidden = true; }
@@ -493,6 +667,12 @@
     if (t.dataset.sel) { S.sel = t.dataset.sel; S.range = '1D'; S.view = 'home'; S.tab = 'home'; renderTabs(); render(); $('main').scrollTo({ top: 0, behavior: 'smooth' }); return; }
     if (t.dataset.range) { S.range = t.dataset.range; render(); return; }
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.view = 'home'; renderTabs(); render(); $('main').scrollTop = 0; return; }
+    if (t.dataset.group) { L.group = t.dataset.group; render(); return; }
+    if (t.dataset.sort) { L.sort = t.dataset.sort; render(); return; }
+    if (t.dataset.bell) { openAlertSheet(t.dataset.bell); return; }
+    if (t.dataset.mode) { readDraft(); draft.mode = t.dataset.mode; drawAlertSheet(); return; }
+    if (t.dataset.apause) { toggleAlert(t.dataset.apause); return; }
+    if (t.dataset.adel) { const id = t.dataset.adel; changeAlert(id, (list) => list.filter((a) => a.id !== id), 'Delete an alert'); return; }
     if (t.dataset.add) { const s = t.dataset.add; if (!S.data.watchlist.includes(s)) saveList(S.data.watchlist.concat([s])); return; }
     if (t.dataset.rm != null) { editList.splice(+t.dataset.rm, 1); drawEdit(); return; }
     if (t.dataset.mv) { const [i, d] = t.dataset.mv.split(',').map(Number); const j = i + d; if (j >= 0 && j < editList.length) { [editList[i], editList[j]] = [editList[j], editList[i]]; drawEdit(); } return; }
@@ -505,13 +685,21 @@
       case 'edit': openEdit(); break;
       case 'save-list': { const extra = ($('addsym').value || '').trim().toUpperCase(); if (extra && !editList.includes(extra)) editList.push(extra); saveList(editList); break; }
       case 'cancel-search': S.view = 'home'; render(); break;
+      case 'alerts': S.view = 'alerts'; render(); $('main').scrollTop = 0; break;
+      case 'close-alerts': S.view = 'home'; render(); break;
+      case 'add': S.view = 'search'; S.query = ''; render(); break;
+      case 'add-alert': addAlert(); break;
+      case 'test-push': testPush(); break;
+      case 'copy-topic': navigator.clipboard.writeText(store.get('ntfyTopic', '')).then(() => toast('Topic copied.'), () => toast('Couldn\'t copy. Press and hold the topic to copy it.')); break;
       case 'star': { const sym = S.eq; if (!sym) break; const inList = S.data.watchlist.includes(sym); saveList(inList ? S.data.watchlist.filter((x) => x !== sym) : S.data.watchlist.concat([sym])); break; }
     }
   });
   $('sheet-backdrop').addEventListener('click', closeSheet);
+  window.addEventListener('hashchange', () => { const m = location.hash.match(/^#eq=(.+)$/); if (m && S.data) { openEquity(decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname); } });
+  document.addEventListener('change', (e) => { if (e.target.id === 'atype') { readDraft(); draft.value = ''; drawAlertSheet(); } });
   document.addEventListener('input', (e) => { if (e.target.id === 'q') { S.query = e.target.value; $('results').innerHTML = searchResults(); } });
   document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState === 'visible' && S.data) { try { const d = await loadData(); if (d.updatedAt !== S.data.updatedAt) { S.data = d; clearEquityCache(); renderTop(); render(); } } catch (e) { /* offline */ } }
+    if (document.visibilityState === 'visible' && S.data) { try { const d = await loadData(); if (d.updatedAt !== S.data.updatedAt) { S.data = d; clearEquityCache(); loadAlerts(true); renderTop(); render(); } } catch (e) { /* offline */ } }
   });
   setInterval(() => { if (S.data && document.visibilityState === 'visible' && S.view === 'home') { const st = document.querySelector('.status span'); if (st) st.textContent = `Updated ${ago(S.data.updatedAt)} · ${marketStatus()}`; } }, 30000);
 
