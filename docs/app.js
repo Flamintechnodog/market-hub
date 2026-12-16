@@ -395,7 +395,7 @@
   function eqPeers(e) {
     const p = e.peers; if (!p) return '';
     return `<div class="sec-head"><h2>Fair value vs peers</h2><span class="lbl">Upside to target</span></div><div class="card" style="padding:8px 16px">
-      ${p.list.map((r) => { const u = r.upside; const pos = Math.min(Math.max((40 - u) / 60 * 100, 4), 96); const [tag, d] = u >= 15 ? ['Undervalued', 'up'] : u >= 0 ? ['Fair', 'mid'] : ['Overvalued', 'down'];
+      ${p.list.map((r, _, all) => { const u = r.upside; const us = all.map((x) => x.upside); const hi = Math.max(40, ...us), lo = Math.min(-20, ...us); const pos = (hi - u) / (hi - lo) * 92 + 4; const [tag, d] = u >= 15 ? ['Undervalued', 'up'] : u >= 0 ? ['Fair', 'mid'] : ['Overvalued', 'down'];
         return `<div class="peer"><div><div style="font-weight:700;font-size:14px;${r.self ? 'color:#7FB2FF' : ''}">${esc(r.display)}</div><div class="num lbl">${(u > 0 ? '+' : '') + fmt(u, 1)}%</div></div>
         <div class="grad"><div class="knob ring" style="left:${pos.toFixed(1)}%"></div></div><div class="${tagPill(d)} wide">${tag}</div></div>`; }).join('')}
       <div class="lbl" style="padding:10px 0 4px;line-height:1.45">Peers are picked automatically from the same industry${p.industry ? ' (' + esc(p.industry) + ')' : ''}, largest first. Further left means more room to the average analyst target.</div></div>`;
