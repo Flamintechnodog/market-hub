@@ -283,10 +283,11 @@ details summary { margin-top: 12px; color: var(--blue); font-weight: 600; font-s
 
 /* ---------- Rotation tab (stage 5) */
 .card.rev.due { border-color: var(--blue2); }
-.swap { display: grid; grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr); align-items: center; gap: 8px; margin-top: 12px; }
+.swap { display: grid; grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr); align-items: stretch; gap: 8px; margin-top: 12px; }
 .swap > div { border-radius: 12px; padding: 10px; min-width: 0; }
 .swap .sell { background: #3D1E1E; } .swap .sell .lbl:first-child { color: #FFB8AE; }
 .swap .buy { background: #133B2D; } .swap .buy .lbl:first-child { color: #A8F0CC; }
+.swap > svg { align-self: center; }
 .swap b { display: block; margin-top: 2px; font-size: 14px; }
 .hold { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 40px 84px; align-items: center; gap: 8px; min-height: 52px; padding: 6px 0; border-top: 1px solid var(--line2); }
 .rrow { width: 100%; display: grid; grid-template-columns: 26px minmax(0, 1fr) 44px 44px 44px 42px; gap: 5px; align-items: center; min-height: 50px; border-bottom: 1px solid var(--line2); font-size: 12px; }

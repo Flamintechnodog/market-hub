@@ -910,7 +910,7 @@
         ${due.map((s) => `<div class="swap"><div class="sell"><div class="lbl">Sell</div><b>${rdisp(s.out)} ${esc(rname(s.out))}</b><div class="lbl">${s.outRank ? 'Now #' + s.outRank + ', below the top ' + p.buffer : 'No longer ranked'}</div></div>
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#8E99A8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
           <div class="buy"><div class="lbl">Buy</div><b>${rdisp(s.inn)} ${esc(rname(s.inn))}</b><div class="lbl">Now #${s.inRank}, in the top ${p.n}</div></div></div>`).join('')}
-        <div class="sheet-actions" style="margin-top:12px"><button class="pill-btn" data-act="rot-swap">Log ${due.length === 1 ? 'this swap' : 'these swaps'}</button><button class="pill-btn ghost" data-act="rot-wait" style="flex:none">Wait for ${nr.today ? dayName(nextReview({ log: [{ d: todayIso(), review: true }] }).iso).split(',')[0] : 'review'}</button></div>
+        <div class="sheet-actions" style="margin-top:12px"><button class="pill-btn" data-act="rot-swap">Log ${due.length === 1 ? 'this swap' : 'these swaps'}</button><button class="pill-btn ghost" data-act="rot-wait" style="flex:none">Wait until ${dayName(nr.today ? nextReview({ log: [{ d: todayIso(), review: true }] }).iso : nr.iso).split(',')[0]}</button></div>
         <div class="lbl" style="margin-top:8px">Logging uses the latest closing prices (${dayName(R.data.dates[L])}). Place the real trades yourself.</div></div>`;
     } else {
       const reviewedToday = p.log.some((l) => l.d === todayIso() && l.review);
@@ -942,8 +942,16 @@
       const qc = (q) => q[0] >= 100 ? (q[1] >= 100 ? UP : AMB) : (q[1] >= 100 ? '#7FB2FF' : DN);
       const dots = show.map((s) => { const t = rr[s], e = t[t.length - 1], hd = held.includes(s), x = gx(e[0]), y = gy(e[1]), right = x < Wg - 40;
         return { s, t, e, hd, x, y, right, ly: y + 4 }; });
-      dots.sort((a, b) => a.ly - b.ly);
-      for (let k = 1; k < dots.length; k++) for (let j = 0; j < k; j++) { const a = dots[j], b = dots[k]; if (Math.abs(a.x - b.x) < 50 && b.ly - a.ly < 13) b.ly = a.ly + 13; }
+      // place each one-letter label beside its dot where it hits no other dot or label
+      const boxes = [], hit = (bx) => boxes.some((o) => bx.x1 < o.x2 && bx.x2 > o.x1 && bx.y1 < o.y2 && bx.y2 > o.y1)
+        || dots.some((o) => o !== bx.d && o.x + 5 > bx.x1 && o.x - 5 < bx.x2 && o.y + 5 > bx.y1 && o.y - 5 < bx.y2);
+      dots.slice().sort((a, b) => b.hd - a.hd).forEach((d) => {
+        const r = d.hd ? 7 : 4.5, w = 9, cands = [[d.x + r + 3, d.y + 4, 'start'], [d.x - r - 3, d.y + 4, 'end'], [d.x, d.y - r - 3, 'middle'], [d.x, d.y + r + 11, 'middle'],
+          [d.x + r + 2, d.y - r - 1, 'start'], [d.x - r - 2, d.y - r - 1, 'end'], [d.x + r + 2, d.y + r + 9, 'start'], [d.x - r - 2, d.y + r + 9, 'end']];
+        const box = ([lx, ly, an]) => { const x1 = an === 'start' ? lx : an === 'end' ? lx - w : lx - w / 2; return { x1, x2: x1 + w, y1: ly - 10, y2: ly + 1, d }; };
+        const pick = cands.find((c) => !hit(box(c)) && c[0] > 2 && c[0] < Wg - 2 && c[1] > 24 && c[1] < Hg - 22) || cands[0];
+        [d.lx, d.ly, d.an] = pick; boxes.push(box(pick));
+      });
       graph = `<div class="seg">${[['all', 'All 11 sectors'], ['held', 'My holdings']].map(([k, l]) => `<button data-rview="${k}" aria-pressed="${R.view === k}">${l}</button>`).join('')}</div>
         <svg viewBox="0 0 ${Wg} ${Hg}" style="display:block;width:100%;height:auto;margin-top:10px" role="img" aria-label="Relative rotation graph of the sector ETFs against the S&amp;P 500">
         <rect x="${Wg / 2}" y="0" width="${Wg / 2}" height="${Hg / 2}" fill="${UP}" fill-opacity="0.07"/><rect x="${Wg / 2}" y="${Hg / 2}" width="${Wg / 2}" height="${Hg / 2}" fill="${AMB}" fill-opacity="0.07"/>
@@ -953,7 +961,7 @@
         <text x="${Wg - 8}" y="${Hg - 10}" fill="${AMB}" font-size="12" font-weight="700" text-anchor="end">Weakening</text><text x="8" y="${Hg - 10}" fill="${DN}" font-size="12" font-weight="700">Lagging</text>
         ${dots.map((d) => `<polyline points="${d.t.map((q) => gx(q[0]).toFixed(1) + ',' + gy(q[1]).toFixed(1)).join(' ')}" fill="none" stroke="${qc(d.e)}" stroke-width="${d.hd ? 2.4 : 1.4}" stroke-opacity="${d.hd ? 0.9 : 0.5}" stroke-linejoin="round" stroke-linecap="round"/>`).join('')}
         ${dots.map((d) => `<circle cx="${d.x.toFixed(1)}" cy="${d.y.toFixed(1)}" r="${d.hd ? 7 : 4.5}" fill="${qc(d.e)}" stroke="#141922" stroke-width="2"/>`).join('')}
-        ${dots.map((d) => `<text x="${(d.right ? d.x + (d.hd ? 11 : 9) : d.x - (d.hd ? 11 : 9)).toFixed(1)}" y="${d.ly.toFixed(1)}" fill="${d.hd ? '#FFFFFF' : '#B7C1CD'}" stroke="#141922" stroke-width="3" paint-order="stroke" font-size="11" font-weight="700" text-anchor="${d.right ? 'start' : 'end'}">${rdisp(d.s).replace('ZXL', '')}</text>`).join('')}</svg>
+        ${dots.map((d) => `<text x="${d.lx.toFixed(1)}" y="${d.ly.toFixed(1)}" fill="${d.hd ? '#FFFFFF' : '#B7C1CD'}" stroke="#141922" stroke-width="3" paint-order="stroke" font-size="11" font-weight="700" text-anchor="${d.an}">${rdisp(d.s).replace('ZXL', '')}</text>`).join('')}</svg>
         <div class="lbl" style="line-height:1.45;margin-top:8px">Right of centre: stronger than the S&amp;P 500. Above centre: that strength is building. Sectors tend to move clockwise, Improving to Leading to Weakening to Lagging. Big dots are your holdings. Labels drop the ZXL prefix (K = ZXLK).</div>`;
     }
 
