@@ -1,1 +1,77 @@
-# market-hub
+# Market Hub
+
+Your phone market app. Stage 1: Home screen with the pinned ticker strips (My list and Yahoo trending), search, the S&P 500 chart that switches to any symbol you tap, index sector donuts, My list, and a Refresh button.
+
+How it works: a Python script (`scripts/fetch.py`, using yfinance like your Steam Deck hub) runs on GitHub's servers every 15 minutes during market hours, saves the results to `docs/data/home.json`, and GitHub Pages serves the app. Nothing runs on your phone or at home, and it's free.
+
+---
+
+## One-time setup (about 15 minutes)
+
+### 1. Create the repository
+1. Sign up at github.com if you don't have an account (free).
+2. Click **+** (top right) › **New repository**.
+3. Name it `market-hub`, choose **Public**, leave everything else unticked, click **Create repository**.
+
+### 2. Upload the code
+Easiest with Claude Code on your computer: unzip this folder, open it in Claude Code and say *"push this folder to my new GitHub repo market-hub on the main branch"*.
+
+Or in a terminal, inside the unzipped `market-hub` folder (replace `YOUR-USERNAME`):
+
+```
+git init -b main
+git add .
+git commit -m "Market Hub stage 1"
+git remote add origin https://github.com/YOUR-USERNAME/market-hub.git
+git push -u origin main
+```
+
+Check on GitHub that you can see a `.github/workflows/fetch.yml` file. (If you uploaded through the website and it's missing, use **Add file › Create new file**, type `.github/workflows/fetch.yml` as the name and paste the file's contents.)
+
+### 3. Turn on the website
+Repository **Settings › Pages**: Source **Deploy from a branch**, Branch **main**, folder **/docs**, **Save**.
+After a minute your app lives at `https://YOUR-USERNAME.github.io/market-hub/`.
+
+### 4. Let the data script save its results
+Repository **Settings › Actions › General › Workflow permissions**: choose **Read and write permissions**, **Save**.
+
+### 5. Get the first real data
+Open the **Actions** tab (click the green button to enable workflows if asked), choose **Fetch market data**, then **Run workflow**. It takes about 2 minutes. When it's done, the yellow "sample numbers" banner in the app disappears.
+
+### 6. Put it on your iPhone
+1. Open `https://YOUR-USERNAME.github.io/market-hub/` in Safari.
+2. Tap **Share** › **Add to Home Screen** › **Add**.
+3. Open it from the new icon. It runs full screen like an app.
+
+### 7. Turn on Refresh and list editing (token)
+The Refresh button and editing My list ask GitHub to do things for you, so the app needs a token. It's saved only on your phone.
+
+1. On GitHub: your photo › **Settings › Developer settings › Personal access tokens › Fine-grained tokens › Generate new token**.
+2. Name: `Market Hub phone`. Expiration: up to a year (put a reminder in your calendar to renew it).
+3. **Repository access**: *Only select repositories* › `market-hub`.
+4. **Permissions › Repository permissions**: **Actions: Read and write**, **Contents: Read and write**.
+5. **Generate token**, copy it.
+6. In the app: scroll to the bottom of Home › **Settings**, paste the token, check the repository says `YOUR-USERNAME/market-hub`, **Save**. You should see "Connected to GitHub".
+
+---
+
+## Using it
+- **Tap any symbol** in either ticker strip (or in My list or search) to chart it. "Back to S&P 500" returns to the default.
+- **Refresh** asks GitHub to fetch new data right away. New numbers show up in 1 to 2 minutes; the app checks every 15 seconds and updates itself.
+- **Search** finds anything the app already tracks. For a new symbol, tap **Add to My list** (Canadian stocks end in `.TO`, e.g. `BNS.TO`).
+- **My list › Edit** to reorder, remove or add symbols.
+- Data refreshes on its own every 15 minutes, 9:30 to 4:00 Toronto time on weekdays, plus once in the evening. GitHub sometimes starts scheduled runs a few minutes late.
+
+## Changing things
+- **My list**: `config/watchlist.json` (or edit from the app).
+- **Index sector weights**: `config/indexes.json`. They're approximate, so update them a few times a year. TSX sectors without their own ETF use a few large stocks as a stand-in.
+- **App icon**: replace the three files in `docs/icons/` with square PNGs of the same sizes (180, 192, 512 pixels), for example a photo of Charlie. Then delete and re-add the Home Screen icon.
+
+## If something looks wrong
+- **Numbers stopped updating**: open the **Actions** tab and look at the latest run. A red run shows what failed. If Yahoo was rate-limiting (a "Too Many Requests" error), the app keeps the last good data and the next run usually works.
+- **Scheduled runs stopped**: GitHub can pause schedules on quiet repositories. The Actions tab will show a button to turn them back on.
+- **Refresh says GitHub said 401 or 403**: the token expired or is missing a permission. Make a new one (step 7).
+
+Data comes from Yahoo Finance through yfinance. It's unofficial and delayed, so keep this for personal use, not client work.
+
+Coming next: stage 2 Equity tab, stage 3 full My list with alerts, stage 4 ETFs, stage 5 Rotation.

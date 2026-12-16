@@ -1,0 +1,263 @@
+{
+ "_note": "Sector weights are approximate; update them a few times a year. Each sector's daily move is the average move of its tickers. Nasdaq 100 borrows the US sector ETFs.",
+ "indexes": [
+  {
+   "symbol": "^GSPC",
+   "name": "S&P 500",
+   "count": "About 500 stocks \u00b7 US",
+   "sectors": [
+    {
+     "name": "Technology",
+     "weight": 33,
+     "tickers": [
+      "XLK"
+     ]
+    },
+    {
+     "name": "Financials",
+     "weight": 13,
+     "tickers": [
+      "XLF"
+     ]
+    },
+    {
+     "name": "Cons. disc.",
+     "weight": 10,
+     "tickers": [
+      "XLY"
+     ]
+    },
+    {
+     "name": "Comm. services",
+     "weight": 10,
+     "tickers": [
+      "XLC"
+     ]
+    },
+    {
+     "name": "Health care",
+     "weight": 9,
+     "tickers": [
+      "XLV"
+     ]
+    },
+    {
+     "name": "Industrials",
+     "weight": 8,
+     "tickers": [
+      "XLI"
+     ]
+    },
+    {
+     "name": "Staples",
+     "weight": 5,
+     "tickers": [
+      "XLP"
+     ]
+    },
+    {
+     "name": "Energy",
+     "weight": 3,
+     "tickers": [
+      "XLE"
+     ]
+    },
+    {
+     "name": "Utilities",
+     "weight": 2.5,
+     "tickers": [
+      "XLU"
+     ]
+    },
+    {
+     "name": "Real estate",
+     "weight": 2,
+     "tickers": [
+      "XLRE"
+     ]
+    },
+    {
+     "name": "Materials",
+     "weight": 2,
+     "tickers": [
+      "XLB"
+     ]
+    }
+   ]
+  },
+  {
+   "symbol": "^NDX",
+   "name": "Nasdaq 100",
+   "count": "100 stocks \u00b7 US",
+   "sectors": [
+    {
+     "name": "Technology",
+     "weight": 50,
+     "tickers": [
+      "XLK"
+     ]
+    },
+    {
+     "name": "Comm. services",
+     "weight": 16,
+     "tickers": [
+      "XLC"
+     ]
+    },
+    {
+     "name": "Cons. disc.",
+     "weight": 13,
+     "tickers": [
+      "XLY"
+     ]
+    },
+    {
+     "name": "Health care",
+     "weight": 6,
+     "tickers": [
+      "XLV"
+     ]
+    },
+    {
+     "name": "Staples",
+     "weight": 5,
+     "tickers": [
+      "XLP"
+     ]
+    },
+    {
+     "name": "Industrials",
+     "weight": 4,
+     "tickers": [
+      "XLI"
+     ]
+    },
+    {
+     "name": "Utilities",
+     "weight": 1,
+     "tickers": [
+      "XLU"
+     ]
+    },
+    {
+     "name": "Materials",
+     "weight": 1,
+     "tickers": [
+      "XLB"
+     ]
+    },
+    {
+     "name": "Energy",
+     "weight": 0.5,
+     "tickers": [
+      "XLE"
+     ]
+    },
+    {
+     "name": "Financials",
+     "weight": 0.5,
+     "tickers": [
+      "XLF"
+     ]
+    },
+    {
+     "name": "Real estate",
+     "weight": 0.2,
+     "tickers": [
+      "XLRE"
+     ]
+    }
+   ]
+  },
+  {
+   "symbol": "^GSPTSE",
+   "name": "S&P/TSX Composite",
+   "count": "About 220 stocks \u00b7 Canada",
+   "sectors": [
+    {
+     "name": "Financials",
+     "weight": 32,
+     "tickers": [
+      "XFN.TO"
+     ]
+    },
+    {
+     "name": "Energy",
+     "weight": 17,
+     "tickers": [
+      "XEG.TO"
+     ]
+    },
+    {
+     "name": "Materials",
+     "weight": 13,
+     "tickers": [
+      "XMA.TO"
+     ]
+    },
+    {
+     "name": "Industrials",
+     "weight": 12,
+     "tickers": [
+      "CNR.TO",
+      "CP.TO",
+      "WCN.TO",
+      "WSP.TO"
+     ]
+    },
+    {
+     "name": "Technology",
+     "weight": 9,
+     "tickers": [
+      "XIT.TO"
+     ]
+    },
+    {
+     "name": "Utilities",
+     "weight": 4,
+     "tickers": [
+      "XUT.TO"
+     ]
+    },
+    {
+     "name": "Staples",
+     "weight": 4,
+     "tickers": [
+      "XST.TO"
+     ]
+    },
+    {
+     "name": "Comm. services",
+     "weight": 3,
+     "tickers": [
+      "BCE.TO",
+      "T.TO",
+      "RCI-B.TO"
+     ]
+    },
+    {
+     "name": "Cons. disc.",
+     "weight": 3,
+     "tickers": [
+      "DOL.TO",
+      "CTC-A.TO",
+      "QSR.TO",
+      "MG.TO"
+     ]
+    },
+    {
+     "name": "Real estate",
+     "weight": 2,
+     "tickers": [
+      "XRE.TO"
+     ]
+    },
+    {
+     "name": "Health care",
+     "weight": 0.5,
+     "tickers": []
+    }
+   ]
+  }
+ ]
+}
