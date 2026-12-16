@@ -92,7 +92,7 @@
       await new Promise((r) => setTimeout(r, 15000));
       try {
         const d = await loadData();
-        if (d.updatedAt !== before) { S.data = d; clearEquityCache(); loadAlerts(true); renderTop(); toast('Updated.'); return; }
+        if (d.updatedAt !== before) { S.data = d; clearEquityCache(); loadAlerts(true); X.data = null; renderTop(); toast('Updated.'); return; }
       } catch (e) { /* keep waiting */ }
     }
     toast('Still waiting on GitHub. Check back in a minute.');
@@ -130,6 +130,7 @@
     if (S.tab === 'home') m.innerHTML = homeView();
     else if (S.tab === 'list') m.innerHTML = listTab();
     else if (S.tab === 'equity') m.innerHTML = equityView();
+    else if (S.tab === 'etfs') m.innerHTML = etfsTab();
     else m.innerHTML = placeholder(S.tab);
     updateDots();
   }
@@ -217,7 +218,6 @@
 
   function placeholder(tab) {
     const info = {
-      etfs: ['ETFs', 'Stage 4', ['ETF screener with holdings, sectors, MER and returns', 'Portfolio builder with blended stats and saved mixes']],
       rotation: ['Sector rotation', 'Stage 5', ['Your top 4 holdings and swap rules', 'Rotation graph and sector rankings', 'Review log']],
     }[tab];
     return `<div class="placeholder"><div class="lbl">${info[1]}</div><h2>${info[0]}</h2><p class="muted" style="margin:0">This tab is designed and comes in a later stage:</p><ul>${info[2].map((x) => `<li>${x}</li>`).join('')}</ul></div>`;
@@ -600,6 +600,236 @@
     } catch (e) { toast('Couldn\'t reach ntfy. Check your connection.'); }
   }
 
+  // ---------- ETFs tab (stage 4)
+  const ETF_CATS = ['All', 'All-in-one', 'Canadian equity', 'US equity', 'International', 'Dividend', 'Sector', 'Bonds'];
+  const SC = { Technology: '#7FB2FF', Financials: '#3DDC97', Industrials: '#F5B83D', Energy: '#FF8A7A', Materials: '#C4A3FF', 'Cons. disc.': '#5ED1D9', 'Comm. services': '#F59FD0', 'Health care': '#9BE15D', Staples: '#E0B36B', Utilities: '#8FA3FF', 'Real estate': '#B7C1CD', Bonds: '#5ED1D9', Cash: '#5A6574', Stocks: '#7FB2FF', Preferred: '#C4A3FF', Other: '#5A6574' };
+  const GEO = [['Canada', '#3DDC97'], ['US', '#7FB2FF'], ['Intl', '#F5B83D'], ['Emerging', '#C4A3FF']];
+  const SEED = [
+    { id: 'core', name: 'Core growth mix', w: { 'XEQT.TO': 40, 'VFV.TO': 25, 'XIU.TO': 20, 'ZEB.TO': 10, 'ZXLK.TO': 5 } },
+    { id: 'income', name: 'Income mix', w: { 'XEI.TO': 30, 'VDY.TO': 25, 'ZEB.TO': 15, 'ZAG.TO': 30 } },
+    { id: 'balanced', name: 'Balanced mix', w: { 'XEQT.TO': 40, 'XIU.TO': 20, 'ZAG.TO': 40 } },
+  ];
+  const X = { view: 'screen', cat: 'All', sort: '1y', open: null, data: null, pfs: null, cur: null, w: null, dirty: false, savedAt: null };
+  const sg1 = (v) => v == null ? 'n/a' : (v > 0 ? '+' : '') + fmt(v, 1) + '%';
+
+  async function loadEtfs(force) {
+    if (X.data && !force) return;
+    try { const r = await fetch('data/etfs.json?t=' + encodeURIComponent(S.data.updatedAt), { cache: 'no-store' }); X.data = r.ok ? await r.json() : { etfs: [] }; } catch (e) { X.data = X.data || { etfs: [] }; }
+    if (S.tab === 'etfs') render();
+  }
+  function portfolios() {
+    if (!X.pfs) { X.pfs = store.get('portfolios', null) || SEED; X.cur = store.get('pfCur', X.pfs[0].id); }
+    let p = X.pfs.find((x) => x.id === X.cur) || X.pfs[0];
+    if (!p) { X.pfs = SEED.slice(); p = X.pfs[0]; }
+    X.cur = p.id;
+    if (!X.w) { X.w = { ...p.w }; X.dirty = false; }
+    return p;
+  }
+  const persist = () => { store.set('portfolios', X.pfs); store.set('pfCur', X.cur); };
+  const etfBy = () => Object.fromEntries(((X.data || {}).etfs || []).map((e) => [e.symbol, e]));
+  function sectorsOf(e) {
+    if (e.sectors && e.sectors.length) return e.sectors;
+    const a = e.assets || {}, nm = { stock: 'Stocks', bond: 'Bonds', cash: 'Cash', preferred: 'Preferred', convertible: 'Other', other: 'Other' };
+    return Object.entries(a).map(([k, v]) => [nm[k] || 'Other', v]).sort((p, q) => q[1] - p[1]);
+  }
+
+  function etfsTab() {
+    loadEtfs();
+    const seg = `<div class="seg" style="margin:12px 18px 0">${[['screen', 'Screen ETFs'], ['build', 'Build a portfolio']].map(([k, l]) => `<button data-xview="${k}" aria-pressed="${X.view === k}">${l}</button>`).join('')}</div>`;
+    const head = `${statusRow()}<div class="list-head"><h1>ETFs</h1></div>${seg}`;
+    if (!X.data) return head + '<div class="loading">Loading ETFs…</div>';
+    if (!X.data.etfs.length) return head + '<div class="card">ETF data arrives with the next update. Tap Refresh to fetch it now.</div>';
+    return head + (X.view === 'build' ? buildView() : screenView());
+  }
+
+  function screenView() {
+    const all = X.data.etfs;
+    const cats = ETF_CATS.filter((c) => c === 'All' || all.some((e) => e.category === c));
+    let f = all.filter((e) => X.cat === 'All' || e.category === X.cat);
+    const k = (v, d) => v == null ? d : v;
+    f = f.slice().sort((a, b) => X.sort === 'mer' ? k(a.mer, 9) - k(b.mer, 9) : X.sort === 'yld' ? k(b.yield, -1) - k(a.yield, -1) : k(b.returns['1Y'], -999) - k(a.returns['1Y'], -999));
+    return `<div class="chips">${cats.map((c) => `<button data-xcat="${esc(c)}" aria-pressed="${c === X.cat}">${esc(c)}</button>`).join('')}</div>
+      <div class="sortbar"><span class="lbl">Sort</span><div class="seg">${[['1y', '1-year'], ['mer', 'Lowest MER'], ['yld', 'Yield']].map(([s, l]) => `<button data-xsort="${s}" aria-pressed="${s === X.sort}">${l}</button>`).join('')}</div></div>
+      ${f.map((e) => etfCard(e)).join('')}
+      <div class="note">Tap an ETF to see its holdings, sectors and returns. Returns include distributions; 3 and 5-year returns are yearly averages.</div>
+      <div style="margin:12px 18px 0"><button class="pill-btn ghost" data-act="add-etf" style="width:100%">Add an ETF to this list</button></div>`;
+  }
+  function etfCard(e) {
+    const open = X.open === e.symbol, r = e.returns;
+    let body = '';
+    if (open) {
+      const hmax = Math.max(1, ...e.holdings.map((h) => h[1]));
+      const secs = sectorsOf(e), tot = secs.reduce((a, s) => a + s[1], 0) || 1;
+      body = `<div class="xbody"><b>Performance</b><div class="perf">${['1M', '3M', '1Y', '3Y', '5Y'].map((p) => `<div><div class="lbl">${p}</div><div class="num ${r[p] == null ? 'muted' : cls(r[p])}">${sg1(r[p])}</div></div>`).join('')}</div>
+        ${e.holdings.length ? `<b style="display:block;margin-top:16px">Largest holdings</b>${e.holdings.slice().sort((a, b) => b[1] - a[1]).map(([n, w]) => `<div class="hrow"><span>${esc(n)}</span><div class="hbar"><div style="width:${(w / hmax * 100).toFixed(0)}%"></div></div><span class="num">${fmt(w, 1)}%</span></div>`).join('')}` : ''}
+        ${secs.length ? `<b style="display:block;margin-top:16px">${e.sectors && e.sectors.length ? 'Sector allocation' : 'Asset mix'}</b><div class="sbar">${secs.map(([n, w]) => `<div style="flex:${w} 1 0;background:${SC[n] || '#5A6574'}"></div>`).join('')}</div>
+          <div class="slegend">${secs.map(([n, w]) => `<div><span style="background:${SC[n] || '#5A6574'}"></span><span>${esc(n)}</span><span class="num muted">${Math.round(w / tot * 100)}%</span></div>`).join('')}</div>` : ''}
+        <button class="pill-btn" data-addpf="${esc(e.symbol)}" style="width:100%;margin-top:16px">Add to a portfolio</button></div>`;
+    }
+    return `<div class="card etf"><button class="xhead" data-xopen="${esc(e.symbol)}" aria-expanded="${open}">
+      <div class="row-between" style="align-items:flex-start"><div><b style="font-size:16px">${esc(e.display)}</b> <span class="cat">${esc(e.category)}</span><div class="lbl" style="margin-top:3px">${esc(e.name)}</div></div>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8E99A8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none;margin-top:3px"><path d="${open ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'}"/></svg></div>
+      <div class="quad"><div><div class="lbl">MER</div><div class="num">${e.mer == null ? '—' : fmt(e.mer, 2) + '%'}</div></div><div><div class="lbl">1-year</div><div class="num ${cls(r['1Y'])}">${sg1(r['1Y'])}</div></div>
+      <div><div class="lbl">Yield</div><div class="num">${e.yield == null ? '—' : fmt(e.yield, 1) + '%'}</div></div><div><div class="lbl">Size</div><div class="num">${e.aum ? '$' + big(e.aum) : '—'}</div></div></div></button>${body}</div>`;
+  }
+
+  // ---- portfolio builder
+  function backtest(weights, by) {
+    const syms = Object.keys(weights).filter((s) => weights[s] > 0 && by[s]);
+    const bench = by['XIU.TO'];
+    if (!syms.length) return null;
+    const maps = syms.map((s) => Object.fromEntries(by[s].monthly.months.map((m, i) => [m, by[s].monthly.close[i]])));
+    const bmap = bench ? Object.fromEntries(bench.monthly.months.map((m, i) => [m, bench.monthly.close[i]])) : null;
+    const months = by[syms[0]].monthly.months.filter((m) => maps.every((x) => x[m] != null) && (!bmap || bmap[m] != null)).slice(-61);
+    if (months.length < 13) return null;
+    const T = syms.reduce((a, s) => a + weights[s], 0);
+    let hold = syms.map((s) => 10000 * weights[s] / T);
+    const mix = [10000], bm = [10000];
+    for (let i = 1; i < months.length; i++) {
+      hold = hold.map((v, j) => v * maps[j][months[i]] / maps[j][months[i - 1]]);
+      const tot = hold.reduce((a, b) => a + b, 0);
+      if (i % 12 === 0) hold = syms.map((s) => tot * weights[s] / T);
+      mix.push(tot);
+      if (bmap) bm.push(bm[bm.length - 1] * bmap[months[i]] / bmap[months[i - 1]]);
+    }
+    return { months, mix, bench: bmap ? bm : null };
+  }
+
+  function buildView() {
+    const p = portfolios(), by = etfBy(), W = X.w, keys = Object.keys(W);
+    const T = keys.reduce((a, k) => a + W[k], 0);
+    const ok = T === 100;
+    const rows = keys.map((k) => { const e = by[k]; const r = e ? e.returns : {}; const r5 = e ? (r['5Y'] != null ? r['5Y'] : r['3Y']) : null;
+      return `<div class="brow"><div class="brow-top"><div style="flex:1;min-width:0"><b>${esc(e ? e.display : k.replace('.TO', ''))}</b>
+        <div class="num lbl" style="margin-top:2px">${e ? `MER ${e.mer == null ? '—' : fmt(e.mer, 2) + '%'} · 1Y <span class="${cls(r['1Y'])}">${sg1(r['1Y'])}</span> · ${r['5Y'] != null ? '5Y' : '3Y'} <span class="${cls(r5)}">${sg1(r5)}</span>` : 'No data yet'}${W[k] === 0 ? ` · <button class="link-btn" data-xrm="${esc(k)}">Remove</button>` : ''}</div></div>
+        <button class="step" data-xw="${esc(k)},-5" aria-label="Less ${esc(k)}">−</button><div class="num bw">${W[k]}%</div><button class="step" data-xw="${esc(k)},5" aria-label="More ${esc(k)}">+</button></div>
+        <div class="wbar"><div style="width:${Math.min(W[k], 100)}%"></div></div></div>`; }).join('');
+    const live = keys.filter((k) => by[k] && W[k] > 0), Tl = live.reduce((a, k) => a + W[k], 0) || 1;
+    const bl = (fn) => { let s = 0, n = 0; live.forEach((k) => { const v = fn(by[k]); if (v != null) { s += v * W[k]; n += W[k]; } }); return n ? s / n : null; };
+    const mer = bl((e) => e.mer), y = bl((e) => e.yield), r1 = bl((e) => e.returns['1Y']), r3 = bl((e) => e.returns['3Y']);
+    const usesFallback = live.some((k) => by[k].returns['5Y'] == null);
+    const r5 = bl((e) => e.returns['5Y'] != null ? e.returns['5Y'] : e.returns['3Y']);
+    const stats = [['Blended MER', mer == null ? '—' : fmt(mer, 2) + '%'], ['Yearly fees', mer == null ? '—' : '$' + fmt(mer * 100, 0)], ['Yield', y == null ? '—' : fmt(y, 1) + '%'],
+      ['1-year', sg1(r1), r1], ['3-year avg', sg1(r3), r3], ['5-year avg' + (usesFallback ? '*' : ''), sg1(r5), r5]];
+    // growth
+    const bt = backtest(Object.fromEntries(live.map((k) => [k, W[k]])), by);
+    let growth = '<div class="muted">Not enough shared history to chart this mix yet.</div>';
+    if (bt) {
+      const Wd = Math.max(260, Math.min(window.innerWidth, 520) - 72), H = 150, all = bt.mix.concat(bt.bench || []);
+      const lo = Math.min(...all), hi = Math.max(...all);
+      const pl = (a) => a.map((v, i) => (i * Wd / (a.length - 1)).toFixed(1) + ',' + (H - 4 - (v - lo) / ((hi - lo) || 1) * (H - 10)).toFixed(1)).join(' ');
+      const money0 = (v) => '$' + Math.round(v).toLocaleString('en-CA');
+      const start = new Date(bt.months[0] + '-15').toLocaleDateString('en-CA', { month: 'short', year: 'numeric' });
+      growth = `<div class="legend"><span><i style="background:#3DDC97"></i>Your mix ${money0(bt.mix[bt.mix.length - 1])}</span>${bt.bench ? `<span class="muted"><i style="background:#8E99A8"></i>XIU only ${money0(bt.bench[bt.bench.length - 1])}</span>` : ''}</div>
+        <svg width="${Wd}" height="${H}" viewBox="0 0 ${Wd} ${H}" style="display:block;width:100%;height:auto;margin-top:10px" role="img" aria-label="Growth of 10,000 dollars since ${start}">
+        <line x1="0" y1="${H / 3}" x2="${Wd}" y2="${H / 3}" stroke="#222A35" stroke-dasharray="3 4"/><line x1="0" y1="${H * 2 / 3}" x2="${Wd}" y2="${H * 2 / 3}" stroke="#222A35" stroke-dasharray="3 4"/>
+        ${bt.bench ? `<polyline points="${pl(bt.bench)}" fill="none" stroke="#8E99A8" stroke-width="1.8" stroke-dasharray="5 3"/>` : ''}<polyline points="${pl(bt.mix)}" fill="none" stroke="#3DDC97" stroke-width="2.4" stroke-linejoin="round"/></svg>
+        <div class="axis lbl"><span>${start}</span><span>Now</span></div>
+        <div class="lbl" style="margin-top:6px">Real monthly prices with distributions reinvested, rebalanced yearly, before tax and fees beyond each ETF's MER.${bt.months.length < 61 ? ' Starts ' + start + ', the earliest month every ETF in the mix has data.' : ''}</div>`;
+    }
+    // sectors, holdings, geo
+    const sacc = {}, hacc = {};
+    live.forEach((k) => { const e = by[k], secs = sectorsOf(e), t = secs.reduce((a, s) => a + s[1], 0) || 1;
+      secs.forEach(([n, w]) => { sacc[n] = (sacc[n] || 0) + w / t * W[k] / Tl * 100; });
+      e.holdings.forEach(([n, w]) => { const h = hacc[n] = hacc[n] || { w: 0, via: [] }; h.w += w * W[k] / Tl; h.via.push(e.display); }); });
+    const sv = Object.entries(sacc).sort((a, b) => b[1] - a[1]), smax = sv.length ? sv[0][1] : 1;
+    const hv = Object.entries(hacc).sort((a, b) => b[1].w - a[1].w).slice(0, 8);
+    const geo = GEO.map(([n, c], i) => [n, c, live.reduce((a, k) => a + (by[k].geo[i] || 0) * W[k] / Tl, 0)]);
+    const pfName = esc(p.name);
+    const note = X.savedAt ? 'saved just now' : X.dirty ? (ok ? 'unsaved changes' : 'weights must total 100% to save') : 'saved on this phone';
+    return `<div class="rail pfs">${X.pfs.map((x) => `<button data-pf="${esc(x.id)}" aria-pressed="${x.id === X.cur}">${esc(x.name)}</button>`).join('')}<button class="new" data-act="pf-new">+ New</button></div>
+      <div class="list-head" style="margin-top:16px"><div style="min-width:0"><h2 style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${pfName}</h2><div class="lbl" style="margin-top:2px">On $10,000 · ${note}</div></div>
+      <div class="list-actions"><button class="icon-btn" data-act="pf-manage" aria-label="Rename, delete or back up portfolios"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
+      <button class="save-btn ${X.savedAt ? 'done' : ok && X.dirty ? 'ready' : ''}" data-act="pf-save">${X.savedAt ? 'Saved' : 'Save'}</button></div></div>
+      <div class="card" style="padding:6px 16px 12px">${rows || '<div class="muted" style="padding:12px 0">No ETFs yet. Add one below.</div>'}
+        <div class="row-between" style="margin-top:12px;align-items:center"><button class="link-btn" data-act="pf-add" style="font-size:14px;min-height:36px">+ Add an ETF</button>
+        <span class="tot ${ok ? 'ok' : ''} num">${ok ? 'Total 100%' : 'Total ' + T + '%, ' + (T < 100 ? 'add ' + (100 - T) + '%' : 'remove ' + (T - 100) + '%')}</span></div></div>
+      ${live.length ? `<div class="sec-head"><h2>Blended portfolio</h2></div>
+      <div class="card bstats">${stats.map(([k, v, c]) => `<div><div class="lbl">${k}</div><div class="num ${c === undefined ? '' : cls(c)}">${v}</div></div>`).join('')}</div>
+      ${usesFallback ? '<div class="note">* Uses the 3-year average for ETFs with less than 5 years of history.</div>' : ''}
+      <div class="sec-head"><h2>Growth of $10,000</h2><span class="lbl">${bt && bt.months.length >= 61 ? '5 years' : ''}</span></div><div class="card">${growth}</div>
+      ${sv.length ? `<div class="sec-head"><h2>Sector allocation</h2></div><div class="card" style="padding:10px 16px">${sv.map(([n, w]) => `<div class="secrow"><span>${esc(n)}</span><div class="hbar"><div style="width:${(w / smax * 100).toFixed(0)}%;background:${SC[n] || '#5A6574'}"></div></div><span class="num">${Math.round(w)}%</span></div>`).join('')}</div>` : ''}
+      ${hv.length ? `<div class="sec-head"><h2>Largest holdings</h2><span class="lbl">Looking through each ETF</span></div><div class="card" style="padding:6px 16px">${hv.map(([n, o]) => `<div class="lrow"><span>${esc(n)} <span class="lbl">via ${esc(o.via.join(', '))}</span></span><span class="num">${fmt(o.w, 1)}%</span></div>`).join('')}
+        <div class="lbl" style="padding:8px 0 4px">From each ETF's top 10 holdings. All-in-one ETFs list the ETFs they hold.</div></div>` : ''}
+      <div class="sec-head"><h2>Where it's invested</h2></div><div class="card"><div class="sbar">${geo.filter((g) => g[2] >= 0.5).map(([n, c, w]) => `<div style="flex:${w} 1 0;background:${c}"></div>`).join('')}</div>
+        <div class="geo">${geo.map(([n, c, w]) => `<div><div><span style="background:${c}"></span><span class="lbl">${n}</span></div><div class="num">${Math.round(w)}%</div></div>`).join('')}</div>
+        <div class="lbl" style="margin-top:8px">Approximate country split, set per ETF in config/etfs.json.</div></div>` : ''}
+      <div class="note">Use − and + to change the mix in 5% steps. Portfolios are saved on this phone; use ••• to back them up.</div>`;
+  }
+  function switchPf(id) {
+    if (X.dirty && !confirm('Discard unsaved changes to this portfolio?')) return;
+    X.cur = id; X.w = null; X.savedAt = null; store.set('pfCur', id); render();
+  }
+  function savePf() {
+    const T = Object.values(X.w).reduce((a, b) => a + b, 0);
+    if (T !== 100) { toast('Weights must total 100% to save.'); return; }
+    if (!X.dirty) return;
+    const p = X.pfs.find((x) => x.id === X.cur); p.w = { ...X.w }; X.dirty = false; X.savedAt = Date.now(); persist(); render();
+    setTimeout(() => { X.savedAt = null; if (S.tab === 'etfs') render(); }, 2500);
+  }
+  function pfSheet(kind) {
+    const p = portfolios();
+    if (kind === 'new') openSheet(`<h2>New portfolio</h2><label for="pfname">Name</label><input id="pfname" type="text" autocomplete="off" placeholder="e.g. RRSP mix">
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="close">Cancel</button><button class="pill-btn" data-act="pf-create">Create</button></div>`);
+    if (kind === 'manage') openSheet(`<h2>${esc(p.name)}</h2><label for="pfname">Rename</label><input id="pfname" type="text" autocomplete="off" value="${esc(p.name)}">
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="pf-delete" style="color:#FF8A7A">Delete</button><button class="pill-btn" data-act="pf-rename">Rename</button></div>
+      <h2 style="margin-top:22px">Back up</h2><p>Portfolios are stored on this phone only. Copy a backup and keep it in Notes; paste it here to restore.</p>
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="pf-copy">Copy backup</button><button class="pill-btn ghost" data-act="pf-restore">Restore</button></div>
+      <textarea id="pfjson" rows="3" placeholder="Paste a backup here, then tap Restore" aria-label="Backup text"></textarea>`);
+    if (kind === 'add') { const by = etfBy(); const avail = Object.values(by).filter((e) => !(e.symbol in X.w));
+      openSheet(`<h2>Add an ETF</h2>${avail.length ? `<div class="alist">${avail.map((e) => `<button class="arow wide" data-xadd="${esc(e.symbol)}"><div style="text-align:left"><b>${esc(e.display)}</b> <span class="lbl">${esc(e.category)}</span><div class="lbl">${esc(e.name)}</div></div><span class="num lbl">MER ${e.mer == null ? '—' : fmt(e.mer, 2) + '%'}</span></button>`).join('')}</div>` : '<p>Every ETF on the list is already in this mix.</p>'}
+      <p>Not listed? Use "Add an ETF to this list" under Screen ETFs.</p><div class="sheet-actions"><button class="pill-btn ghost" data-act="close">Close</button></div>`); }
+  }
+  function etfAddSheet() {
+    openSheet(`<h2>Add an ETF to the list</h2><p>It's saved to GitHub, and its data arrives with the next update, in about 2 minutes. Canadian ETFs end in .TO.</p>
+      <label for="esym">Symbol</label><input id="esym" type="text" autocapitalize="characters" autocomplete="off" placeholder="e.g. XGRO.TO">
+      <label for="ecat">Category</label><select id="ecat">${ETF_CATS.slice(1).map((c) => `<option>${c}</option>`).join('')}</select>
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="close">Cancel</button><button class="pill-btn" data-act="etf-save">Add</button></div>`);
+  }
+  async function saveEtfToList() {
+    const sym = ($('esym').value || '').trim().toUpperCase(), cat = $('ecat').value;
+    if (!/^[A-Z0-9.-]{1,12}$/.test(sym)) { toast('Enter a symbol, like XGRO.TO.'); return; }
+    const geo = { 'Canadian equity': [100, 0, 0, 0], 'US equity': [0, 100, 0, 0], International: [0, 0, 85, 15], Dividend: [100, 0, 0, 0], Bonds: [100, 0, 0, 0], Sector: [100, 0, 0, 0], 'All-in-one': [25, 45, 24, 6] }[cat] || [0, 0, 0, 0];
+    try {
+      const f = await gh('/contents/config/etfs.json'); const cfg = JSON.parse(unb64(f.content));
+      if (cfg.etfs.some((e) => e.symbol === sym)) { toast(sym + ' is already on the list.'); return; }
+      cfg.etfs.push({ symbol: sym, category: cat, geo });
+      await gh('/contents/config/etfs.json', { method: 'PUT', body: JSON.stringify({ message: 'Add ' + sym + ' to the ETF list from the app', content: b64(JSON.stringify(cfg, null, 2) + '\n'), sha: f.sha }) });
+      closeSheet(); toast('Added. ' + sym + ' appears after the next update.');
+      S.refreshing = true; render(); await waitForNewData(S.data.updatedAt); S.refreshing = false; loadEtfs(true);
+    } catch (e) { if (e.message === 'not-connected') openSettings('Connect GitHub to add ETFs.'); else toast('Couldn\'t add: ' + e.message); }
+  }
+  function etfAction(act) {
+    const p = portfolios();
+    switch (act) {
+      case 'pf-new': pfSheet('new'); return true;
+      case 'pf-manage': pfSheet('manage'); return true;
+      case 'pf-add': pfSheet('add'); return true;
+      case 'pf-save': savePf(); return true;
+      case 'add-etf': etfAddSheet(); return true;
+      case 'etf-save': saveEtfToList(); return true;
+      case 'pf-create': { const name = ($('pfname').value || '').trim() || 'New portfolio'; const id = 'p' + Date.now().toString(36); X.pfs.push({ id, name, w: {} }); persist(); closeSheet(); X.cur = id; X.w = null; X.savedAt = null; render(); pfSheet('add'); return true; }
+      case 'pf-rename': { const name = ($('pfname').value || '').trim(); if (name) { p.name = name; persist(); } closeSheet(); render(); return true; }
+      case 'pf-delete': { if (!confirm('Delete "' + p.name + '"?')) return true; X.pfs = X.pfs.filter((x) => x.id !== p.id); if (!X.pfs.length) X.pfs = SEED.slice(0, 1); X.cur = X.pfs[0].id; X.w = null; persist(); closeSheet(); render(); return true; }
+      case 'pf-copy': navigator.clipboard.writeText(JSON.stringify({ marketHubPortfolios: X.pfs })).then(() => toast('Backup copied. Paste it into Notes.'), () => { $('pfjson').value = JSON.stringify({ marketHubPortfolios: X.pfs }); toast('Select the text below and copy it.'); }); return true;
+      case 'pf-restore': { try { const d = JSON.parse($('pfjson').value); if (!Array.isArray(d.marketHubPortfolios)) throw 0; X.pfs = d.marketHubPortfolios; X.cur = X.pfs[0].id; X.w = null; persist(); closeSheet(); render(); toast('Portfolios restored.'); } catch (e) { toast('That doesn\'t look like a Market Hub backup.'); } return true; }
+    }
+    return false;
+  }
+  function etfClick(t) {
+    const d = t.dataset;
+    if (d.xview) { X.view = d.xview; render(); return true; }
+    if (d.xcat) { X.cat = d.xcat; render(); return true; }
+    if (d.xsort) { X.sort = d.xsort; render(); return true; }
+    if (d.xopen) { X.open = X.open === d.xopen ? null : d.xopen; render(); return true; }
+    if (d.pf) { if (d.pf !== X.cur) switchPf(d.pf); return true; }
+    if (d.xw) { const [k, s] = d.xw.split(','); X.w[k] = Math.max(0, Math.min(100, X.w[k] + Number(s))); X.dirty = true; X.savedAt = null; render(); return true; }
+    if (d.xrm) { delete X.w[d.xrm]; X.dirty = true; render(); return true; }
+    if (d.xadd) { portfolios(); X.w[d.xadd] = 5; X.dirty = true; closeSheet(); render(); return true; }
+    if (d.addpf) { portfolios(); if (!(d.addpf in X.w)) { X.w[d.addpf] = 5; X.dirty = true; } X.view = 'build'; render(); $('main').scrollTop = 0; toast('Added at 5%. Adjust the weights to total 100%, then Save.'); return true; }
+    return false;
+  }
+
   // ---------- sheets
   function openSheet(html) { $('sheet').innerHTML = html; $('sheet').hidden = false; $('sheet-backdrop').hidden = false; }
   function closeSheet() { $('sheet').hidden = true; $('sheet-backdrop').hidden = true; }
@@ -667,6 +897,7 @@
     if (t.dataset.sel) { S.sel = t.dataset.sel; S.range = '1D'; S.view = 'home'; S.tab = 'home'; renderTabs(); render(); $('main').scrollTo({ top: 0, behavior: 'smooth' }); return; }
     if (t.dataset.range) { S.range = t.dataset.range; render(); return; }
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.view = 'home'; renderTabs(); render(); $('main').scrollTop = 0; return; }
+    if (S.tab === 'etfs' && etfClick(t)) return;
     if (t.dataset.group) { L.group = t.dataset.group; render(); return; }
     if (t.dataset.sort) { L.sort = t.dataset.sort; render(); return; }
     if (t.dataset.bell) { openAlertSheet(t.dataset.bell); return; }
@@ -677,6 +908,7 @@
     if (t.dataset.rm != null) { editList.splice(+t.dataset.rm, 1); drawEdit(); return; }
     if (t.dataset.mv) { const [i, d] = t.dataset.mv.split(',').map(Number); const j = i + d; if (j >= 0 && j < editList.length) { [editList[i], editList[j]] = [editList[j], editList[i]]; drawEdit(); } return; }
     if (t.id === 'search-btn') { S.view = 'search'; S.query = ''; render(); return; }
+    if (t.dataset.act && etfAction(t.dataset.act)) return;
     switch (t.dataset.act) {
       case 'refresh': refresh(); break;
       case 'settings': openSettings(); break;
@@ -699,7 +931,7 @@
   document.addEventListener('change', (e) => { if (e.target.id === 'atype') { readDraft(); draft.value = ''; drawAlertSheet(); } });
   document.addEventListener('input', (e) => { if (e.target.id === 'q') { S.query = e.target.value; $('results').innerHTML = searchResults(); } });
   document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState === 'visible' && S.data) { try { const d = await loadData(); if (d.updatedAt !== S.data.updatedAt) { S.data = d; clearEquityCache(); loadAlerts(true); renderTop(); render(); } } catch (e) { /* offline */ } }
+    if (document.visibilityState === 'visible' && S.data) { try { const d = await loadData(); if (d.updatedAt !== S.data.updatedAt) { S.data = d; clearEquityCache(); loadAlerts(true); X.data = null; renderTop(); render(); } } catch (e) { /* offline */ } }
   });
   setInterval(() => { if (S.data && document.visibilityState === 'visible' && S.view === 'home') { const st = document.querySelector('.status span'); if (st) st.textContent = `Updated ${ago(S.data.updatedAt)} · ${marketStatus()}`; } }, 30000);
 

@@ -1,0 +1,19 @@
+{
+  "_note": "ETFs in the ETFs tab. category is the filter chip. geo is the rough Canada / US / International / Emerging split in percent (Yahoo doesn't publish it), so update it if a fund changes a lot.",
+  "etfs": [
+    {"symbol": "XEQT.TO", "category": "All-in-one", "geo": [25, 45, 24, 6]},
+    {"symbol": "VEQT.TO", "category": "All-in-one", "geo": [30, 43, 20, 7]},
+    {"symbol": "XIU.TO", "category": "Canadian equity", "geo": [100, 0, 0, 0]},
+    {"symbol": "XIC.TO", "category": "Canadian equity", "geo": [100, 0, 0, 0]},
+    {"symbol": "VFV.TO", "category": "US equity", "geo": [0, 100, 0, 0]},
+    {"symbol": "XUU.TO", "category": "US equity", "geo": [0, 100, 0, 0]},
+    {"symbol": "XEF.TO", "category": "International", "geo": [0, 0, 100, 0]},
+    {"symbol": "XEC.TO", "category": "International", "geo": [0, 0, 0, 100]},
+    {"symbol": "XEI.TO", "category": "Dividend", "geo": [100, 0, 0, 0]},
+    {"symbol": "VDY.TO", "category": "Dividend", "geo": [100, 0, 0, 0]},
+    {"symbol": "ZEB.TO", "category": "Sector", "geo": [100, 0, 0, 0]},
+    {"symbol": "ZXLK.TO", "category": "Sector", "geo": [0, 100, 0, 0]},
+    {"symbol": "ZAG.TO", "category": "Bonds", "geo": [100, 0, 0, 0]},
+    {"symbol": "XBB.TO", "category": "Bonds", "geo": [100, 0, 0, 0]}
+  ]
+}

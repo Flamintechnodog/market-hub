@@ -103,8 +103,9 @@ def download(symbols, **kw):
         chunk = symbols[i:i + BATCH]
         for attempt in range(3):
             try:
+                kw.setdefault("auto_adjust", False)
                 df = yf.download(chunk, progress=False, threads=True, group_by="column",
-                                 auto_adjust=False, multi_level_index=True, **kw)
+                                 multi_level_index=True, **kw)
                 if df is not None and not df.empty:
                     frames.append(df)
                 break
@@ -585,7 +586,101 @@ def main(sample=False):
     remove_stale(written)
     print(f"wrote {len(written)} equity files")
     check_alerts(quotes, techs, fund, details)
+    build_etfs()
     return 0
+
+
+# ---------------------------------------------------------------- ETFs tab
+ETF_DETAILS_MAX_AGE_H = 24
+ETF_DETAILS_PER_RUN = 6
+SECTOR_NAMES = {"technology": "Technology", "financial_services": "Financials", "industrials": "Industrials",
+                "energy": "Energy", "basic_materials": "Materials", "consumer_cyclical": "Cons. disc.",
+                "communication_services": "Comm. services", "healthcare": "Health care",
+                "consumer_defensive": "Staples", "utilities": "Utilities", "realestate": "Real estate"}
+
+
+def etf_details(sym):
+    """Name, MER, yield, size, top holdings, sectors and asset mix for one ETF."""
+    import yfinance as yf
+    t = yf.Ticker(sym)
+    info = t.info or {}
+    out = {"name": info.get("longName") or info.get("shortName") or display(sym),
+           "aum": info.get("totalAssets") or info.get("netAssets"),
+           "yield": None, "mer": None, "holdings": [], "sectors": [], "assets": {}}
+    y = info.get("yield")
+    if y is None and info.get("trailingAnnualDividendYield") is not None:
+        y = info["trailingAnnualDividendYield"]
+    out["yield"] = num(y * 100, 2) if isinstance(y, (int, float)) else None
+    try:
+        fd = t.funds_data
+        ops = fd.fund_operations
+        if ops is not None and "Annual Report Expense Ratio" in ops.index:
+            v = ops.loc["Annual Report Expense Ratio"].iloc[0]
+            out["mer"] = num(float(v) * 100, 2) if v == v and v is not None else None
+        th = fd.top_holdings
+        if th is not None and not th.empty:
+            out["holdings"] = sorted([[str(r["Name"]), num(float(r["Holding Percent"]) * 100, 2)] for _, r in th.iterrows()], key=lambda x: -(x[1] or 0))[:10]
+        sw = fd.sector_weightings or {}
+        secs = [[SECTOR_NAMES.get(k, k.replace("_", " ").title()), num(float(v) * 100, 1)] for k, v in sw.items() if v]
+        out["sectors"] = sorted([x for x in secs if x[1]], key=lambda x: -x[1])
+        ac = fd.asset_classes or {}
+        out["assets"] = {k.replace("Position", ""): num(float(v) * 100, 1) for k, v in ac.items() if isinstance(v, (int, float)) and v}
+    except Exception as e:
+        print("fund data failed for", sym, e)
+    if out["mer"] is None and isinstance(info.get("netExpenseRatio"), (int, float)):
+        out["mer"] = num(info["netExpenseRatio"], 2)  # already in percent
+    return out
+
+
+def build_etfs():
+    cfg = load_json(CONFIG / "etfs.json", {}).get("etfs", [])
+    if not cfg:
+        return
+    syms = [e["symbol"] for e in cfg]
+    cache = load_json(CACHE / "etf_details.json", {})
+    now = time.time()
+    todo = [s for s in syms if now - cache.get(s, {}).get("fetched", 0) > ETF_DETAILS_MAX_AGE_H * 3600]
+    for s in todo[:ETF_DETAILS_PER_RUN]:
+        try:
+            cache[s] = {**etf_details(s), "fetched": now}
+        except Exception as e:
+            print("etf details failed for", s, e)
+            if "Too Many Requests" in str(e) or "Rate" in str(e):
+                break
+        time.sleep(1.5)
+    write_json(CACHE / "etf_details.json", {s: v for s, v in cache.items() if s in syms})
+
+    hist = download(syms, period="6y", interval="1d", auto_adjust=True)
+    prev = {e["symbol"]: e for e in load_json(OUT / "etfs.json", {}).get("etfs", [])}
+    out = []
+    for e in cfg:
+        s = e["symbol"]
+        c = series(hist, "Close", s)
+        det = cache.get(s, {})
+        if c is None or len(c) < 22:
+            if s in prev:
+                out.append(prev[s])
+            continue
+        last = float(c.iloc[-1])
+
+        def back(n):
+            return num((last / float(c.iloc[-1 - n]) - 1) * 100, 1) if len(c) > n else None
+
+        def yearly(years):
+            n = 252 * years
+            return num(((last / float(c.iloc[-1 - n])) ** (1 / years) - 1) * 100, 1) if len(c) > n else None
+        monthly = c.groupby([c.index.year, c.index.month]).last()
+        months = [f"{y}-{m:02d}" for y, m in monthly.index][-61:]
+        out.append({
+            "symbol": s, "display": display(s), "category": e.get("category", "Other"), "geo": e.get("geo", [0, 0, 0, 0]),
+            "name": det.get("name") or display(s), "mer": det.get("mer"), "yield": det.get("yield"), "aum": det.get("aum"),
+            "holdings": det.get("holdings", []), "sectors": det.get("sectors", []), "assets": det.get("assets", {}),
+            "returns": {"1M": back(21), "3M": back(63), "1Y": back(252), "3Y": yearly(3), "5Y": yearly(5)},
+            "monthly": {"months": months, "close": [num(v) for v in monthly.values[-61:]]},
+            "since": c.index[0].strftime("%Y-%m-%d"),
+        })
+    write_json(OUT / "etfs.json", {"updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"), "etfs": out})
+    print(f"wrote {len(out)} ETFs")
 
 
 # ---------------------------------------------------------------- alerts
@@ -813,8 +908,40 @@ def write_sample(watch, indexes):
         {"alertId": "sample1", "symbol": "SHOP.TO", "title": "SHOP is above 170.00 (sample)", "body": "Now 172.84 (+1.89% today)",
          "time": (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(timespec="seconds"), "sent": False}]})
     write_sample_equity(out, rnd)
+    write_sample_etfs(rnd)
     print("wrote sample data")
     return 0
+
+
+def write_sample_etfs(rnd):
+    cfg = load_json(CONFIG / "etfs.json", {}).get("etfs", [])
+    names = {"XEQT.TO": "iShares Core Equity ETF Portfolio", "VFV.TO": "Vanguard S&P 500 Index ETF", "XIU.TO": "iShares S&P/TSX 60 Index ETF",
+             "ZEB.TO": "BMO Equal Weight Banks Index ETF", "ZAG.TO": "BMO Aggregate Bond Index ETF", "ZXLK.TO": "BMO SPDR Technology Select Sector ETF"}
+    hold = [["Royal Bank of Canada", 6.1], ["Shopify Inc", 4.8], ["NVIDIA Corp", 4.2], ["Toronto-Dominion Bank", 3.9], ["Apple Inc", 3.6],
+            ["Enbridge Inc", 3.1], ["Microsoft Corp", 3.0], ["Brookfield Corp", 2.4], ["Canadian Pacific Kansas City", 2.2], ["Amazon.com Inc", 2.0]]
+    out = []
+    end = datetime.now().replace(day=1)
+    for i, e in enumerate(cfg):
+        bond = e["category"] == "Bonds"
+        drift = 0.002 if bond else rnd.uniform(0.006, 0.014)
+        v, close = 100.0, []
+        for m in range(61):
+            v *= 1 + drift + rnd.gauss(0, 0.008 if bond else 0.035)
+            close.append(round(v, 2))
+        months = [((end.year * 12 + end.month - 1 - (60 - m)) // 12, (end.month - 1 - (60 - m)) % 12 + 1) for m in range(61)]
+        r = lambda k: round((close[-1] / close[-1 - k] - 1) * 100, 1)
+        ann = lambda yrs: round(((close[-1] / close[-1 - 12 * yrs]) ** (1 / yrs) - 1) * 100, 1)
+        secs = [["Bonds", 98.0], ["Cash", 2.0]] if bond else sorted([[n, round(rnd.uniform(2, 30), 1)] for n in ("Financials", "Technology", "Energy", "Industrials", "Materials", "Health care", "Staples")], key=lambda x: -x[1])
+        tot = sum(x[1] for x in secs); secs = [[n, round(w / tot * 100, 1)] for n, w in secs]
+        out.append({"symbol": e["symbol"], "display": display(e["symbol"]), "category": e["category"], "geo": e["geo"],
+                    "name": names.get(e["symbol"], display(e["symbol"]) + " (sample)"), "mer": round(rnd.uniform(0.05, 0.4), 2),
+                    "yield": round(rnd.uniform(0.5, 4.8), 2), "aum": rnd.randint(50, 20000) * 10**6,
+                    "holdings": [] if bond else rnd.sample(hold, 10), "sectors": secs, "assets": {"bond": 98} if bond else {"stock": 99},
+                    "returns": {"1M": r(1), "3M": r(3), "1Y": r(12), "3Y": ann(3), "5Y": None if e["symbol"] == "ZXLK.TO" else ann(5)},
+                    "monthly": {"months": [f"{y}-{m:02d}" for y, m in months][-40:] if e["symbol"] == "ZXLK.TO" else [f"{y}-{m:02d}" for y, m in months],
+                                "close": close[-40:] if e["symbol"] == "ZXLK.TO" else close},
+                    "since": "2022-08-01" if e["symbol"] == "ZXLK.TO" else "2015-01-01"})
+    write_json(OUT / "etfs.json", {"updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"), "etfs": out})
 
 
 def write_sample_equity(home, rnd):

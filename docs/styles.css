@@ -230,4 +230,55 @@ details summary { margin-top: 12px; color: var(--blue); font-weight: 600; font-s
 .inbox { display: block; width: 100%; text-align: left; padding: 12px 0; border-bottom: 1px solid var(--line2); font-size: 14px; }
 .inbox:last-child { border-bottom: 0; }
 
+/* ETFs (stage 4) */
+.card.etf { padding: 14px 16px; }
+.xhead { display: block; width: 100%; text-align: left; }
+.cat { margin-left: 4px; font-size: 11px; font-weight: 600; color: var(--soft); background: #1E2733; padding: 2px 7px; border-radius: 6px; vertical-align: 2px; }
+.quad { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+.quad .num { font-weight: 700; font-size: 14px; margin-top: 2px; }
+.xbody { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px; }
+.perf { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+.perf > div { background: var(--card2); border-radius: 10px; padding: 8px 2px; text-align: center; }
+.perf .num { font-weight: 700; font-size: 13px; margin-top: 2px; }
+.hrow { display: grid; grid-template-columns: minmax(0, 1fr) 80px 44px; align-items: center; gap: 8px; min-height: 26px; font-size: 13px; }
+.hrow > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hrow .num, .secrow .num { text-align: right; color: #B7C1CD; }
+.hbar { height: 6px; border-radius: 3px; background: #222A35; overflow: hidden; }
+.hbar div { height: 100%; border-radius: 3px; background: var(--blue); }
+.sbar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; gap: 2px; margin-top: 10px; }
+.slegend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px; row-gap: 6px; margin-top: 10px; }
+.slegend > div { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--soft); }
+.slegend > div > span:first-child, .geo span:first-child { width: 9px; height: 9px; border-radius: 3px; flex: none; display: inline-block; }
+.slegend > div > span:nth-child(2) { flex: 1; }
+.pfs { margin-top: 16px; }
+.pfs button { flex: none; height: 34px; padding: 0 14px; border-radius: 17px; font-size: 13px; font-weight: 600; white-space: nowrap; background: var(--card); border: 1px solid var(--line); color: var(--soft); }
+.pfs button[aria-pressed="true"] { background: #1D3150; border-color: var(--blue2); color: #CFE1FF; }
+.pfs button.new { border-style: dashed; border-color: #3A4556; background: transparent; }
+.save-btn { flex: none; height: 40px; padding: 0 18px; border-radius: 20px; font-size: 14px; font-weight: 700; background: var(--card2); color: #6E7886; }
+.save-btn.ready { background: var(--blue2); color: #fff; }
+.save-btn.done { background: #133B2D; color: var(--up); }
+.brow { padding: 10px 0; border-bottom: 1px solid var(--line2); }
+.brow-top { display: flex; align-items: center; gap: 10px; }
+.step { width: 36px; height: 36px; border-radius: 18px; border: 1px solid #2E3948; background: var(--card2); font-size: 18px; flex: none; }
+.bw { width: 46px; text-align: center; font-weight: 700; font-size: 16px; flex: none; }
+.wbar { height: 6px; border-radius: 3px; background: #222A35; margin-top: 8px; overflow: hidden; }
+.wbar div { height: 100%; border-radius: 3px; background: var(--blue2); }
+.link-btn { color: var(--blue); font-weight: 600; font-size: inherit; }
+.tot { font-size: 13px; font-weight: 700; color: var(--amber); background: #3A2E12; padding: 5px 10px; border-radius: 10px; }
+.tot.ok { color: var(--up); background: #133B2D; }
+.bstats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 14px; column-gap: 8px; }
+.bstats .num { font-weight: 700; font-size: 17px; margin-top: 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; font-weight: 600; }
+.legend span { display: flex; align-items: center; gap: 6px; }
+.legend i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+.secrow { display: grid; grid-template-columns: 112px minmax(0, 1fr) 40px; align-items: center; gap: 8px; min-height: 26px; font-size: 13px; }
+.secrow .hbar { height: 8px; }
+.lrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 34px; padding: 4px 0; border-bottom: 1px solid var(--line2); font-size: 13px; }
+.lrow .num { font-weight: 600; flex: none; }
+.geo { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
+.geo > div > div:first-child { display: flex; align-items: center; gap: 5px; }
+.geo .num { font-weight: 700; margin-top: 2px; }
+.arow.wide { width: 100%; }
+#sheet textarea { width: 100%; margin-top: 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 10px 12px; font: 13px/1.4 ui-monospace, monospace; }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
