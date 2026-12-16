@@ -531,7 +531,8 @@ def main(sample=False):
     trending = get_trending() or prev.get("trending") or []
     sector_tickers = sorted({t for ix in indexes for s in ix["sectors"] for t in s.get("tickers", [])})
     index_syms = [ix["symbol"] for ix in indexes]
-    chartable = list(dict.fromkeys(index_syms + watch + trending))
+    rotation_syms = [s for s, _ in ROTATION_ETFS]  # so the Rotation tab can open each sector in Equity
+    chartable = list(dict.fromkeys(index_syms + watch + trending + rotation_syms))
     all_syms = list(dict.fromkeys(chartable + sector_tickers))
 
     print(f"fetching {len(all_syms)} symbols")
@@ -587,6 +588,7 @@ def main(sample=False):
     print(f"wrote {len(written)} equity files")
     check_alerts(quotes, techs, fund, details)
     build_etfs()
+    build_rotation()
     return 0
 
 
@@ -681,6 +683,61 @@ def build_etfs():
         })
     write_json(OUT / "etfs.json", {"updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"), "etfs": out})
     print(f"wrote {len(out)} ETFs")
+
+
+# ---------------------------------------------------------------- Rotation tab
+ROTATION_ETFS = [("ZXLK.TO", "Technology"), ("ZXLF.TO", "Financials"), ("ZXLI.TO", "Industrials"),
+                 ("ZXLC.TO", "Comm. services"), ("ZXLY.TO", "Cons. disc."), ("ZXLB.TO", "Materials"),
+                 ("ZXLU.TO", "Utilities"), ("ZXLV.TO", "Health care"), ("ZXLR.TO", "Real estate"),
+                 ("ZXLE.TO", "Energy"), ("ZXLP.TO", "Staples")]
+ROTATION_BENCH = "VFV.TO"   # S&P 500 in Canadian dollars, like the ZXL ETFs
+ROTATION_DAYS = 400         # daily closes sent to the app: enough to rank any day in the past year
+
+
+def rrg_points(p, b, weeks=6):
+    """Relative rotation graph (JdK-style approximation) on weekly closes.
+    x = RS-Ratio: relative strength vs the benchmark, normalised around 100.
+    y = RS-Momentum: how fast that ratio is changing, normalised around 100."""
+    import pandas as pd
+    wk = pd.concat([p, b], axis=1).dropna().resample("W-FRI").last().dropna()
+    if len(wk) < 24:
+        return None
+    rs = (100 * wk.iloc[:, 0] / wk.iloc[:, 1]).ewm(span=3).mean()   # smoothed so the tails don't zig-zag
+    rsr = 100 + (rs - rs.rolling(12).mean()) / rs.rolling(12).std()
+    roc = rsr.diff()
+    rsm = (100 + (roc - roc.rolling(12).mean()) / roc.rolling(12).std()).ewm(span=3).mean()
+    pts = pd.concat([rsr, rsm], axis=1).dropna().iloc[-weeks:]
+    return [[num(x, 2), num(y, 2)] for x, y in pts.values]
+
+
+def build_rotation():
+    import pandas as pd
+    syms = [s for s, _ in ROTATION_ETFS]
+    hist = download(syms + [ROTATION_BENCH], period="2y", interval="1d", auto_adjust=True)
+    closes = {}
+    for s in syms + [ROTATION_BENCH]:
+        c = series(hist, "Close", s)
+        if c is not None and len(c) > 130:
+            closes[s] = c
+    if ROTATION_BENCH not in closes or len(closes) < 8:
+        print("rotation: not enough data, keeping the previous file")
+        return
+    frame = pd.DataFrame(closes).sort_index().ffill().dropna(how="all").iloc[-ROTATION_DAYS:]
+    out = {
+        "updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "bench": ROTATION_BENCH,
+        "sectors": [{"symbol": s, "display": display(s), "name": n} for s, n in ROTATION_ETFS if s in closes],
+        "dates": [d.strftime("%Y-%m-%d") for d in frame.index],
+        "close": {s: [num(v, 3) if v == v else None for v in frame[s].values] for s in frame.columns},
+        "rrg": {},
+    }
+    for s in syms:
+        if s in closes:
+            pts = rrg_points(closes[s], closes[ROTATION_BENCH])
+            if pts:
+                out["rrg"][s] = pts
+    write_json(OUT / "rotation.json", out)
+    print(f"wrote rotation ({len(out['sectors'])} sectors, {len(out['dates'])} days)")
 
 
 # ---------------------------------------------------------------- alerts
@@ -909,8 +966,28 @@ def write_sample(watch, indexes):
          "time": (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(timespec="seconds"), "sent": False}]})
     write_sample_equity(out, rnd)
     write_sample_etfs(rnd)
+    write_sample_rotation(rnd)
     print("wrote sample data")
     return 0
+
+
+def write_sample_rotation(rnd):
+    import pandas as pd
+    days = pd.bdate_range(end=datetime.now(ET).date(), periods=ROTATION_DAYS + 100)
+    walks = {}
+    for i, (s, _) in enumerate(ROTATION_ETFS + [(ROTATION_BENCH, "")]):
+        v, out, drift = 40.0, [], 0.0006 * (5 - i) if s != ROTATION_BENCH else 0.0003
+        for d in range(len(days)):
+            v *= 1 + drift + 0.004 * math.sin(d / (25 + 3 * i) + i) / 10 + rnd.gauss(0, 0.009)
+            out.append(v)
+        walks[s] = pd.Series(out, index=days)
+    frame = pd.DataFrame(walks).iloc[-ROTATION_DAYS:]
+    write_json(OUT / "rotation.json", {
+        "updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"), "bench": ROTATION_BENCH,
+        "sectors": [{"symbol": s, "display": display(s), "name": n} for s, n in ROTATION_ETFS],
+        "dates": [d.strftime("%Y-%m-%d") for d in frame.index],
+        "close": {s: [num(v, 3) for v in frame[s].values] for s in frame.columns},
+        "rrg": {s: rrg_points(walks[s], walks[ROTATION_BENCH]) for s, _ in ROTATION_ETFS}})
 
 
 def write_sample_etfs(rnd):

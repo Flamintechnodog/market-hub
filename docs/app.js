@@ -92,7 +92,7 @@
       await new Promise((r) => setTimeout(r, 15000));
       try {
         const d = await loadData();
-        if (d.updatedAt !== before) { S.data = d; clearEquityCache(); loadAlerts(true); X.data = null; renderTop(); toast('Updated.'); return; }
+        if (d.updatedAt !== before) { S.data = d; clearEquityCache(); loadAlerts(true); X.data = null; R.data = null; renderTop(); toast('Updated.'); return; }
       } catch (e) { /* keep waiting */ }
     }
     toast('Still waiting on GitHub. Check back in a minute.');
@@ -131,7 +131,7 @@
     else if (S.tab === 'list') m.innerHTML = listTab();
     else if (S.tab === 'equity') m.innerHTML = equityView();
     else if (S.tab === 'etfs') m.innerHTML = etfsTab();
-    else m.innerHTML = placeholder(S.tab);
+    else m.innerHTML = rotationTab();
     updateDots();
   }
 
@@ -214,13 +214,6 @@
       <div class="sec-head"><h2>My list</h2><button data-tab="list">See all</button></div>
       <div class="list">${listRows()}</div>
       <div class="footer"><span>Data from Yahoo Finance, delayed. For personal use.</span><button data-act="settings">Settings</button></div>`;
-  }
-
-  function placeholder(tab) {
-    const info = {
-      rotation: ['Sector rotation', 'Stage 5', ['Your top 4 holdings and swap rules', 'Rotation graph and sector rankings', 'Review log']],
-    }[tab];
-    return `<div class="placeholder"><div class="lbl">${info[1]}</div><h2>${info[0]}</h2><p class="muted" style="margin:0">This tab is designed and comes in a later stage:</p><ul>${info[2].map((x) => `<li>${x}</li>`).join('')}</ul></div>`;
   }
 
   function searchView() {
@@ -830,6 +823,214 @@
     return false;
   }
 
+  // ---------- Rotation tab (stage 5)
+  const AMB = '#F5B83D';
+  const R = { data: null, list: null, cur: null, view: 'all' };
+  const dayName = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-CA', { weekday: 'short', month: 'short', day: 'numeric' });
+  const shortDay = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-CA', { month: 'short', day: 'numeric' });
+  const todayIso = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  const dollars = (v) => '$' + fmt(v, 2);
+
+  async function loadRotation(force) {
+    if (R.data && !force) return;
+    try { const r = await fetch('data/rotation.json?t=' + encodeURIComponent(S.data.updatedAt), { cache: 'no-store' }); R.data = r.ok ? await r.json() : { sectors: [], dates: [] }; } catch (e) { R.data = R.data || { sectors: [], dates: [] }; }
+    if (S.tab === 'rotation') render();
+  }
+  const rname = (sym) => { const s = (R.data.sectors || []).find((x) => x.symbol === sym); return s ? s.name : sym; };
+  const rdisp = (sym) => sym.replace('.TO', '');
+  const px = (sym, i) => { const c = R.data.close[sym]; return c && i >= 0 ? c[i] : null; };
+  function idxOn(iso) { const d = R.data.dates; let i = d.length - 1; while (i >= 0 && d[i] > iso) i--; return i; }
+  function ranksAt(i) {
+    if (i < 126) return null;
+    const out = R.data.sectors.map((s) => {
+      const c = px(s.symbol, i), r = (n) => { const b = px(s.symbol, i - n); return c && b ? (c / b - 1) * 100 : null; };
+      const m1 = r(21), m3 = r(63), m6 = r(126);
+      return { sym: s.symbol, name: s.name, m1, m3, m6, score: m1 == null || m3 == null || m6 == null ? null : (m1 + m3 + m6) / 3 };
+    }).filter((x) => x.score != null).sort((a, b) => b.score - a.score);
+    out.forEach((x, k) => { x.rank = k + 1; });
+    return out;
+  }
+  function startRotation(name, amount, n, startIso, picks) {
+    const i0 = idxOn(startIso), rk = ranksAt(i0);
+    const syms = picks && picks.length ? picks : (rk || []).slice(0, n).map((x) => x.sym);
+    if (!syms.length) return null;
+    const each = amount / syms.length, date = R.data.dates[i0], holdings = {};
+    syms.forEach((s) => { holdings[s] = { shares: each / px(s, i0), cost: each, since: date }; });
+    const list = syms.map(rdisp), names = list.length > 1 ? list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1] : list[0];
+    return { id: 'r' + Date.now().toString(36), name, amount, n: syms.length, buffer: syms.length + 1, start: date, holdings,
+      log: [{ d: date, t: `Started with ${names} at ${dollars(each)} each.` }] };
+  }
+  function rotations() {
+    if (!R.list) { R.list = store.get('rotations', null); R.cur = store.get('rotCur', null); }
+    if (!R.list || !R.list.length) {
+      const d = new Date(), first = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+      let start = R.data.dates.find((x) => x >= first) || R.data.dates[R.data.dates.length - 1];
+      if (start === R.data.dates[R.data.dates.length - 1]) start = R.data.dates[Math.max(0, R.data.dates.length - 6)];
+      const seed = startRotation('$1,000 experiment', 1000, 4, start);
+      R.list = seed ? [seed] : []; if (seed) R.cur = seed.id; rsave();
+    }
+    return R.list.find((x) => x.id === R.cur) || R.list[0];
+  }
+  const rsave = () => { store.set('rotations', R.list); store.set('rotCur', R.cur); };
+  function nextReview(p) {
+    const today = todayIso(), done = p.log.some((l) => l.d === today && l.review);
+    const d = new Date(); if (done) d.setDate(d.getDate() + 1);
+    while (d.getDay() !== 2 && d.getDay() !== 4) d.setDate(d.getDate() + 1);
+    const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    return { iso, today: iso === today };
+  }
+  function swapsDue(p, rk) {
+    const by = Object.fromEntries(rk.map((r) => [r.sym, r]));
+    const held = Object.keys(p.holdings);
+    const outs = held.filter((s) => !by[s] || by[s].rank > p.buffer).sort((a, b) => (by[b] ? by[b].rank : 99) - (by[a] ? by[a].rank : 99));
+    const ins = rk.filter((r) => r.rank <= p.n && !held.includes(r.sym));
+    return outs.slice(0, ins.length).map((o, k) => ({ out: o, inn: ins[k].sym, outRank: by[o] ? by[o].rank : null, inRank: ins[k].rank }));
+  }
+
+  function rotationTab() {
+    loadRotation();
+    const head = `${statusRow()}<div class="list-head"><div><h1>Sector rotation</h1></div></div>`;
+    if (!R.data) return head + '<div class="loading">Loading sectors…</div>';
+    if (!R.data.dates || !R.data.dates.length) return head + '<div class="card">Sector data arrives with the next update. Tap Refresh to fetch it now.</div>';
+    const L = R.data.dates.length - 1, rk = ranksAt(L);
+    if (!rk) return head + '<div class="card">Not enough history to rank the sectors yet.</div>';
+    const p = rotations();
+    const by = Object.fromEntries(rk.map((r) => [r.sym, r]));
+    const rail = `<div class="rail pfs" style="margin-top:14px">${R.list.map((x) => `<button data-rot="${esc(x.id)}" aria-pressed="${p && x.id === p.id}">${esc(x.name)}</button>`).join('')}<button class="new" data-act="rot-new">+ New rotation</button></div>`;
+    if (!p) return head + rail + '<div class="card">Start a rotation to track it here.</div>';
+    const rules = `<div class="lbl" style="margin:6px 18px 0;font-size:13px;line-height:1.45">Hold the top ${p.n} BMO sector ETFs equally. Keep a holding while it stays in the top ${p.buffer}. Review Tuesdays and Thursdays.</div>`;
+
+    // next review card
+    const due = swapsDue(p, rk), nr = nextReview(p);
+    const when = nr.today ? 'Today' : dayName(nr.iso);
+    let review;
+    if (due.length) {
+      review = `<div class="card rev due"><div class="row-between"><b>Next review</b><span class="num lbl" style="font-size:13px;font-weight:600;color:#B7C1CD">${when}</span></div>
+        <div style="margin-top:8px;line-height:1.45">By your rules, ${due.length === 1 ? '1 swap is' : due.length + ' swaps are'} due: ${due.length === 1 ? 'a holding has' : 'holdings have'} dropped out of the top ${p.buffer}.</div>
+        ${due.map((s) => `<div class="swap"><div class="sell"><div class="lbl">Sell</div><b>${rdisp(s.out)} ${esc(rname(s.out))}</b><div class="lbl">${s.outRank ? 'Now #' + s.outRank + ', below the top ' + p.buffer : 'No longer ranked'}</div></div>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#8E99A8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          <div class="buy"><div class="lbl">Buy</div><b>${rdisp(s.inn)} ${esc(rname(s.inn))}</b><div class="lbl">Now #${s.inRank}, in the top ${p.n}</div></div></div>`).join('')}
+        <div class="sheet-actions" style="margin-top:12px"><button class="pill-btn" data-act="rot-swap">Log ${due.length === 1 ? 'this swap' : 'these swaps'}</button><button class="pill-btn ghost" data-act="rot-wait" style="flex:none">Wait for ${nr.today ? dayName(nextReview({ log: [{ d: todayIso(), review: true }] }).iso).split(',')[0] : 'review'}</button></div>
+        <div class="lbl" style="margin-top:8px">Logging uses the latest closing prices (${dayName(R.data.dates[L])}). Place the real trades yourself.</div></div>`;
+    } else {
+      const reviewedToday = p.log.some((l) => l.d === todayIso() && l.review);
+      review = `<div class="card rev"><div class="row-between"><b>Next review</b><span class="num lbl" style="font-size:13px;font-weight:600;color:#B7C1CD">${when}</span></div>
+        <div style="margin-top:8px;line-height:1.45">All ${p.n} holdings are in the top ${p.buffer}. Nothing to do.</div>
+        ${nr.today && !reviewedToday ? '<button class="pill-btn ghost" data-act="rot-ok" style="width:100%;margin-top:12px">Log today\'s review: no change</button>' : ''}</div>`;
+    }
+
+    // portfolio
+    const i0 = idxOn(p.start), held = Object.keys(p.holdings);
+    const vals = held.map((s) => { const h = p.holdings[s], c = px(s, L); return { s, h, v: c ? h.shares * c : h.cost }; });
+    const total = vals.reduce((a, x) => a + x.v, 0);
+    const eqw = R.data.sectors.map((s) => { const a = px(s.symbol, i0), b = px(s.symbol, L); return a && b ? b / a - 1 : null; }).filter((x) => x != null);
+    const ew = eqw.length ? eqw.reduce((a, b) => a + b, 0) / eqw.length * 100 : null;
+    const gain = (total / p.amount - 1) * 100;
+    const pf = `<div class="sec-head"><h2>Your rotation portfolio</h2><span class="lbl">Started ${shortDay(p.start)} with ${'$' + fmt(p.amount, 0)}</span></div>
+      <div class="card"><div class="row-between" style="align-items:flex-end"><div><div class="num" style="font-size:28px;font-weight:700">${dollars(total)}</div><div class="num ${cls(gain)}" style="font-size:14px;font-weight:600">${pct(gain)} since start</div></div>
+        <div style="text-align:right"><div class="lbl">All 11 sectors, equal weight</div><div class="num ${cls(ew)}" style="font-size:14px;font-weight:600">${pct(ew)}</div></div></div>
+        <div style="margin-top:12px">${vals.sort((a, b) => (by[a.s] ? by[a.s].rank : 99) - (by[b.s] ? by[b.s].rank : 99)).map(({ s, h, v }) => { const g = (v / h.cost - 1) * 100; return `<button class="hold" data-eq="${esc(s)}"><div style="min-width:0;text-align:left"><b>${rdisp(s)}</b> <span class="lbl">${esc(rname(s))}</span><div class="lbl">Rank now #${by[s] ? by[s].rank : '—'} · since ${shortDay(h.since)}</div></div>
+          <span class="num lbl" style="text-align:right;color:#B7C1CD">${Math.round(v / total * 100)}%</span><div style="text-align:right"><div class="num" style="font-weight:600;font-size:14px">${dollars(v)}</div><div class="num ${cls(g)}" style="font-size:12px;font-weight:600">${pct(g)}</div></div></button>`; }).join('')}</div></div>`;
+
+    // rotation graph
+    const rr = R.data.rrg || {}, show = R.data.sectors.map((s) => s.symbol).filter((s) => rr[s] && (R.view === 'all' || held.includes(s)));
+    let graph = '<div class="muted">Not enough weekly history for the graph yet.</div>';
+    if (show.length) {
+      const pts = show.flatMap((s) => rr[s]);
+      const sx = Math.max(1.5, ...pts.map((q) => Math.abs(q[0] - 100))) * 1.15, sy = Math.max(1.5, ...pts.map((q) => Math.abs(q[1] - 100))) * 1.15;
+      const Wg = 340, Hg = 320, gx = (v) => Wg / 2 + (v - 100) / sx * (Wg / 2 - 8), gy = (v) => Hg / 2 - (v - 100) / sy * (Hg / 2 - 8);
+      const qc = (q) => q[0] >= 100 ? (q[1] >= 100 ? UP : AMB) : (q[1] >= 100 ? '#7FB2FF' : DN);
+      const dots = show.map((s) => { const t = rr[s], e = t[t.length - 1], hd = held.includes(s), x = gx(e[0]), y = gy(e[1]), right = x < Wg - 40;
+        return { s, t, e, hd, x, y, right, ly: y + 4 }; });
+      dots.sort((a, b) => a.ly - b.ly);
+      for (let k = 1; k < dots.length; k++) for (let j = 0; j < k; j++) { const a = dots[j], b = dots[k]; if (Math.abs(a.x - b.x) < 50 && b.ly - a.ly < 13) b.ly = a.ly + 13; }
+      graph = `<div class="seg">${[['all', 'All 11 sectors'], ['held', 'My holdings']].map(([k, l]) => `<button data-rview="${k}" aria-pressed="${R.view === k}">${l}</button>`).join('')}</div>
+        <svg viewBox="0 0 ${Wg} ${Hg}" style="display:block;width:100%;height:auto;margin-top:10px" role="img" aria-label="Relative rotation graph of the sector ETFs against the S&amp;P 500">
+        <rect x="${Wg / 2}" y="0" width="${Wg / 2}" height="${Hg / 2}" fill="${UP}" fill-opacity="0.07"/><rect x="${Wg / 2}" y="${Hg / 2}" width="${Wg / 2}" height="${Hg / 2}" fill="${AMB}" fill-opacity="0.07"/>
+        <rect x="0" y="${Hg / 2}" width="${Wg / 2}" height="${Hg / 2}" fill="${DN}" fill-opacity="0.07"/><rect x="0" y="0" width="${Wg / 2}" height="${Hg / 2}" fill="#7FB2FF" fill-opacity="0.07"/>
+        <line x1="${Wg / 2}" y1="0" x2="${Wg / 2}" y2="${Hg}" stroke="#3A4556"/><line x1="0" y1="${Hg / 2}" x2="${Wg}" y2="${Hg / 2}" stroke="#3A4556"/>
+        <text x="8" y="18" fill="#7FB2FF" font-size="12" font-weight="700">Improving</text><text x="${Wg - 8}" y="18" fill="${UP}" font-size="12" font-weight="700" text-anchor="end">Leading</text>
+        <text x="${Wg - 8}" y="${Hg - 10}" fill="${AMB}" font-size="12" font-weight="700" text-anchor="end">Weakening</text><text x="8" y="${Hg - 10}" fill="${DN}" font-size="12" font-weight="700">Lagging</text>
+        ${dots.map((d) => `<polyline points="${d.t.map((q) => gx(q[0]).toFixed(1) + ',' + gy(q[1]).toFixed(1)).join(' ')}" fill="none" stroke="${qc(d.e)}" stroke-width="${d.hd ? 2.4 : 1.4}" stroke-opacity="${d.hd ? 0.9 : 0.5}" stroke-linejoin="round" stroke-linecap="round"/>`).join('')}
+        ${dots.map((d) => `<circle cx="${d.x.toFixed(1)}" cy="${d.y.toFixed(1)}" r="${d.hd ? 7 : 4.5}" fill="${qc(d.e)}" stroke="#141922" stroke-width="2"/>`).join('')}
+        ${dots.map((d) => `<text x="${(d.right ? d.x + (d.hd ? 11 : 9) : d.x - (d.hd ? 11 : 9)).toFixed(1)}" y="${d.ly.toFixed(1)}" fill="${d.hd ? '#FFFFFF' : '#B7C1CD'}" stroke="#141922" stroke-width="3" paint-order="stroke" font-size="11" font-weight="700" text-anchor="${d.right ? 'start' : 'end'}">${rdisp(d.s).replace('ZXL', '')}</text>`).join('')}</svg>
+        <div class="lbl" style="line-height:1.45;margin-top:8px">Right of centre: stronger than the S&amp;P 500. Above centre: that strength is building. Sectors tend to move clockwise, Improving to Leading to Weakening to Lagging. Big dots are your holdings. Labels drop the ZXL prefix (K = ZXLK).</div>`;
+    }
+
+    // rankings
+    const prevLog = p.log.filter((l) => l.review && l.d < todayIso()).map((l) => l.d).sort().pop();
+    const cmpI = prevLog ? idxOn(prevLog) : L - 5, prk = ranksAt(cmpI), pby = prk ? Object.fromEntries(prk.map((r) => [r.sym, r.rank])) : {};
+    const cmpLbl = prevLog ? `since your last review (${dayName(prevLog)})` : `since ${dayName(R.data.dates[Math.max(0, cmpI)])}`;
+    const tag = (txt, c, bg) => `<span class="rtag" style="color:${c};background:${bg}">${txt}</span>`;
+    const ranks = rk.map((r) => { const hd = held.includes(r.sym), mv = pby[r.sym] ? pby[r.sym] - r.rank : 0;
+      const t = hd && r.rank > p.buffer ? tag('Sell', DN, '#3D1E1E') : hd ? tag('Held', '#CFE1FF', '#1D3150') : due.some((d) => d.inn === r.sym) ? tag('Buy', UP, '#133B2D') : r.rank === p.buffer ? tag('Buffer', AMB, '#3A2E12') : '';
+      const c = (v) => `<span class="num ${cls(v)}" style="text-align:right">${v == null ? '—' : (v > 0 ? '+' : '') + fmt(v, 1) + '%'}</span>`;
+      return `<button class="rrow${r.rank <= p.n ? ' top' : ''}" data-eq="${esc(r.sym)}"><div><div class="num" style="font-weight:700;font-size:14px">${r.rank}</div><div class="num" style="font-size:10px;font-weight:700;color:${mv > 0 ? UP : DN}">${mv > 0 ? '▲' + mv : mv < 0 ? '▼' + (-mv) : ''}</div></div>
+        <div style="min-width:0;text-align:left"><b style="font-size:13px">${rdisp(r.sym)}</b><div style="display:flex;gap:5px;align-items:center;margin-top:2px"><span class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name)}</span>${t}</div></div>
+        ${c(r.m1)}${c(r.m3)}${c(r.m6)}<span class="num" style="text-align:right;font-weight:700;font-size:13px">${fmt(r.score, 1)}</span></button>`; }).join('');
+
+    const log = p.log.slice().reverse().map((l) => `<div class="logrow"><span class="num muted">${dayName(l.d)}</span><span>${esc(l.t)}</span></div>`).join('');
+    return head + rules + rail + review + pf
+      + `<div class="sec-head"><h2>Rotation graph</h2><span class="lbl">vs S&amp;P 500 · last 5 weeks</span></div><div class="card" style="padding:12px">${graph}</div>`
+      + `<div class="sec-head"><h2>Sector rankings</h2><span class="lbl">Score = average of 1M, 3M, 6M</span></div>
+        <div class="card" style="padding:8px 12px"><div class="rrow hd"><span>#</span><span>ETF</span><span>1M</span><span>3M</span><span>6M</span><span>Score</span></div>${ranks}
+        <div class="lbl" style="padding:10px 0 4px;line-height:1.45">Arrows show the change in rank ${cmpLbl}. Returns include distributions, as of ${dayName(R.data.dates[L])}. Tap a row to open it in Equity.</div></div>`
+      + `<div class="sec-head"><h2>Review log</h2><button class="link-btn" data-act="rot-manage">Manage</button></div><div class="card" style="padding:4px 16px">${log}</div>`
+      + `<div class="note">Your personal experiment, not for clients. Rotations are saved on this phone; use Manage to back them up.</div>`;
+  }
+
+  function rotSheet(kind) {
+    const p = rotations(), d = R.data.dates, minI = Math.min(126, d.length - 1);
+    if (kind === 'new') openSheet(`<h2>New rotation</h2><p>Paper-trade a set of rules. It buys equal amounts at the closing prices of the start date.</p>
+      <label for="rname">Name</label><input id="rname" type="text" autocomplete="off" placeholder="e.g. Paper: top 3">
+      <label for="ramt">Starting amount ($)</label><input id="ramt" type="text" inputmode="decimal" value="1000">
+      <label for="rn">How many to hold</label><select id="rn">${[3, 4, 5].map((n) => `<option value="${n}" ${n === 4 ? 'selected' : ''}>Top ${n}, keep while in the top ${n + 1}</option>`).join('')}</select>
+      <label for="rdate">Start date</label><input id="rdate" type="date" min="${d[minI]}" max="${d[d.length - 1]}" value="${d[d.length - 1]}">
+      <label>What you hold (optional)</label><p style="margin-top:0">Leave all unticked to start with the top-ranked ETFs on the start date.</p>
+      <div class="picks">${R.data.sectors.map((s) => `<label class="pick"><input type="checkbox" value="${esc(s.symbol)}"><span><b>${rdisp(s.symbol)}</b> ${esc(s.name)}</span></label>`).join('')}</div>
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="close">Cancel</button><button class="pill-btn" data-act="rot-create">Start</button></div>`);
+    if (kind === 'manage') openSheet(`<h2>${esc(p.name)}</h2><label for="rname">Rename</label><input id="rname" type="text" autocomplete="off" value="${esc(p.name)}">
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="rot-delete" style="color:#FF8A7A">Delete</button><button class="pill-btn" data-act="rot-rename">Rename</button></div>
+      <p>To change the start date or holdings, start a new rotation and delete this one.</p>
+      <h2 style="margin-top:22px">Back up</h2><p>Rotations and their logs are stored on this phone only. Copy a backup and keep it in Notes; paste it here to restore.</p>
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="rot-copy">Copy backup</button><button class="pill-btn ghost" data-act="rot-restore">Restore</button></div>
+      <textarea id="rjson" rows="3" placeholder="Paste a backup here, then tap Restore" aria-label="Backup text"></textarea>
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="close">Done</button></div>`);
+  }
+  function rotLog(p, entry) { p.log.push({ d: todayIso(), review: true, ...entry }); rsave(); render(); }
+  function rotAction(act) {
+    if (!act.startsWith('rot-')) return false;
+    const p = rotations(), L = R.data.dates.length - 1;
+    switch (act) {
+      case 'rot-new': rotSheet('new'); break;
+      case 'rot-manage': rotSheet('manage'); break;
+      case 'rot-ok': rotLog(p, { t: `No change. All holdings in the top ${p.buffer}.` }); toast('Review logged.'); break;
+      case 'rot-wait': { const due = swapsDue(p, ranksAt(L)); rotLog(p, { t: 'Swap due (' + due.map((s) => rdisp(s.out) + ' for ' + rdisp(s.inn)).join(', ') + '), waiting until the next review.' }); break; }
+      case 'rot-swap': {
+        const rk = ranksAt(L), due = swapsDue(p, rk), parts = [];
+        due.forEach((s) => { const h = p.holdings[s.out], cash = h.shares * px(s.out, L); delete p.holdings[s.out];
+          p.holdings[s.inn] = { shares: cash / px(s.inn, L), cost: cash, since: R.data.dates[L] };
+          parts.push(`Swapped ${rdisp(s.out)} for ${rdisp(s.inn)}. ${rname(s.out)} ${s.outRank ? 'fell to #' + s.outRank : 'dropped out'}, ${rname(s.inn)} rose to #${s.inRank}.`); });
+        rotLog(p, { t: parts.join(' ') }); toast('Swap logged.'); break;
+      }
+      case 'rot-create': {
+        const amt = parseFloat(($('ramt').value || '').replace(/[$,\s]/g, '')), n = +$('rn').value, date = $('rdate').value || R.data.dates[L];
+        const picks = [...document.querySelectorAll('.picks input:checked')].map((x) => x.value);
+        if (!(amt > 0)) { toast('Enter a starting amount.'); break; }
+        if (!picks.length && !ranksAt(idxOn(date))) { toast('Pick a later start date; rankings need 6 months of history.'); break; }
+        const r = startRotation(($('rname').value || '').trim() || 'Rotation ' + (R.list.length + 1), amt, n, date, picks);
+        if (!r) { toast('Couldn\'t start on that date.'); break; }
+        if (picks.length) { r.n = picks.length; r.buffer = picks.length + 1; }
+        R.list.push(r); R.cur = r.id; rsave(); closeSheet(); render(); $('main').scrollTop = 0; break;
+      }
+      case 'rot-rename': { const name = ($('rname').value || '').trim(); if (name) { p.name = name; rsave(); } closeSheet(); render(); break; }
+      case 'rot-delete': if (confirm('Delete "' + p.name + '" and its log?')) { R.list = R.list.filter((x) => x.id !== p.id); R.cur = R.list.length ? R.list[0].id : null; rsave(); closeSheet(); render(); } break;
+      case 'rot-copy': { const txt = JSON.stringify({ marketHubRotations: R.list }); navigator.clipboard.writeText(txt).then(() => toast('Backup copied. Paste it into Notes.'), () => { $('rjson').value = txt; toast('Select the text below and copy it.'); }); break; }
+      case 'rot-restore': try { const v = JSON.parse($('rjson').value); if (!Array.isArray(v.marketHubRotations)) throw 0; R.list = v.marketHubRotations; R.cur = R.list.length ? R.list[0].id : null; rsave(); closeSheet(); render(); toast('Rotations restored.'); } catch (e) { toast('That doesn\'t look like a Market Hub backup.'); } break;
+    }
+    return true;
+  }
+
   // ---------- sheets
   function openSheet(html) { $('sheet').innerHTML = html; $('sheet').hidden = false; $('sheet-backdrop').hidden = false; }
   function closeSheet() { $('sheet').hidden = true; $('sheet-backdrop').hidden = true; }
@@ -898,6 +1099,8 @@
     if (t.dataset.range) { S.range = t.dataset.range; render(); return; }
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.view = 'home'; renderTabs(); render(); $('main').scrollTop = 0; return; }
     if (S.tab === 'etfs' && etfClick(t)) return;
+    if (t.dataset.rot) { R.cur = t.dataset.rot; rsave(); render(); return; }
+    if (t.dataset.rview) { R.view = t.dataset.rview; render(); return; }
     if (t.dataset.group) { L.group = t.dataset.group; render(); return; }
     if (t.dataset.sort) { L.sort = t.dataset.sort; render(); return; }
     if (t.dataset.bell) { openAlertSheet(t.dataset.bell); return; }
@@ -909,6 +1112,7 @@
     if (t.dataset.mv) { const [i, d] = t.dataset.mv.split(',').map(Number); const j = i + d; if (j >= 0 && j < editList.length) { [editList[i], editList[j]] = [editList[j], editList[i]]; drawEdit(); } return; }
     if (t.id === 'search-btn') { S.view = 'search'; S.query = ''; render(); return; }
     if (t.dataset.act && etfAction(t.dataset.act)) return;
+    if (t.dataset.act && rotAction(t.dataset.act)) return;
     switch (t.dataset.act) {
       case 'refresh': refresh(); break;
       case 'settings': openSettings(); break;
@@ -931,7 +1135,7 @@
   document.addEventListener('change', (e) => { if (e.target.id === 'atype') { readDraft(); draft.value = ''; drawAlertSheet(); } });
   document.addEventListener('input', (e) => { if (e.target.id === 'q') { S.query = e.target.value; $('results').innerHTML = searchResults(); } });
   document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState === 'visible' && S.data) { try { const d = await loadData(); if (d.updatedAt !== S.data.updatedAt) { S.data = d; clearEquityCache(); loadAlerts(true); X.data = null; renderTop(); render(); } } catch (e) { /* offline */ } }
+    if (document.visibilityState === 'visible' && S.data) { try { const d = await loadData(); if (d.updatedAt !== S.data.updatedAt) { S.data = d; clearEquityCache(); loadAlerts(true); X.data = null; R.data = null; renderTop(); render(); } } catch (e) { /* offline */ } }
   });
   setInterval(() => { if (S.data && document.visibilityState === 'visible' && S.view === 'home') { const st = document.querySelector('.status span'); if (st) st.textContent = `Updated ${ago(S.data.updatedAt)} · ${marketStatus()}`; } }, 30000);
 
