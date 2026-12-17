@@ -25,7 +25,8 @@
     const standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
     const portrait = innerHeight >= innerWidth;
     const full = portrait ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width);
-    if (standalone && full > innerHeight) document.documentElement.style.setProperty('--app-h', full + 'px');
+    // some iOS versions report innerHeight short, others report 100dvh short: use whichever is tallest
+    if (standalone) document.documentElement.style.setProperty('--app-h', Math.max(full, innerHeight) + 'px');
     else document.documentElement.style.removeProperty('--app-h');
   }
   fitScreen();
@@ -1078,7 +1079,14 @@
       <ol><li>On GitHub: Settings › Developer settings › Fine-grained tokens › Generate new token.</li><li>Repository access: only this app's repository.</li><li>Permissions: Actions <b>Read and write</b>, Contents <b>Read and write</b>.</li><li>Copy the token and paste it below.</li></ol>
       <label for="tok">GitHub token</label><input id="tok" type="password" autocomplete="off" value="${esc(store.get('token', ''))}">
       <label for="repo">Repository (owner/name)</label><input id="repo" type="text" autocapitalize="off" autocomplete="off" value="${esc(store.get('repo', '') || (r ? r.owner + '/' + r.name : ''))}">
-      <div class="sheet-actions"><button class="pill-btn ghost" data-act="close">Cancel</button><button class="pill-btn" data-act="save-settings">Save</button></div>`);
+      <div class="sheet-actions"><button class="pill-btn ghost" data-act="close">Cancel</button><button class="pill-btn" data-act="save-settings">Save</button></div>
+      <p class="lbl" style="margin-top:18px">Screen check: ${screenInfo()}</p>`);
+  }
+  function screenInfo() {
+    const probe = document.createElement('div'); probe.style.cssText = 'position:fixed;top:0;height:100dvh;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);visibility:hidden';
+    document.body.appendChild(probe); const cs = getComputedStyle(probe), dvh = probe.getBoundingClientRect().height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const out = `app ${Math.round($('app').getBoundingClientRect().height)}, window ${innerHeight}, dvh ${Math.round(dvh)}, screen ${screen.width}×${screen.height}, safe ${cs.paddingTop}/${cs.paddingBottom}, home screen ${navigator.standalone ? 'yes' : 'no'}, v4`;
+    probe.remove(); return out;
   }
   async function saveSettings() {
     store.set('token', $('tok').value.trim());
