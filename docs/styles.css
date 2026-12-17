@@ -16,10 +16,10 @@ h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .up { color: var(--up); } .down { color: var(--down); } .muted { color: var(--sub); }
 .lbl { font-size: 12px; color: var(--sub); }
 
-#app { height: 100dvh; display: flex; flex-direction: column; }
+#app { height: var(--app-h, 100dvh); display: flex; flex-direction: column; }
 
 /* top bar with pinned ticker strips */
-#top { flex: none; display: flex; gap: 10px; align-items: center; padding: calc(var(--safe-top) + 18px) 16px 10px; border-bottom: 1px solid var(--line2); background: var(--bg); }
+#top { flex: none; display: flex; gap: 10px; align-items: center; padding: calc(var(--top-inset, var(--safe-top)) + 16px) 16px 10px; border-bottom: 1px solid var(--line2); background: var(--bg); }
 .strips { flex: 1; display: flex; flex-direction: column; gap: 8px; }
 .strip { height: 38px; border-radius: 19px; background: var(--card); border: 1px solid var(--line); display: flex; align-items: center; overflow: hidden; }
 .tag { flex: none; height: 100%; display: flex; align-items: center; gap: 5px; padding: 0 12px; font-size: 12px; font-weight: 700; position: relative; z-index: 1; }

@@ -19,6 +19,30 @@
   };
   const S = { data: null, sel: DEFAULT_SEL, range: '1D', tab: 'home', view: 'home', query: '', refreshing: false, eq: null, eqRange: '1Y', layers: { p: true, m50: true, m200: true } };
   const $ = (id) => document.getElementById(id);
+  // iPhone Home Screen app: iOS's 100dvh can come up short (it subtracts the status bar and home bar),
+  // so size the app from the real window height. If iOS starts the window below the status bar
+  // (window shorter than the screen), the top safe-area padding isn't needed.
+  const VERSION = 9;
+  function fitScreen() {
+    const root = document.documentElement.style;
+    root.setProperty('--app-h', innerHeight + 'px');
+    const standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+    const full = innerHeight >= innerWidth ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width);
+    if (standalone && innerHeight < full - 20) root.setProperty('--top-inset', '0px'); else root.removeProperty('--top-inset');
+  }
+  fitScreen();
+  addEventListener('resize', fitScreen);
+  addEventListener('orientationchange', () => setTimeout(fitScreen, 300));
+  // the Home Screen app can hold on to an old copy of the page: reload once when a newer one is published
+  async function checkVersion() {
+    try {
+      const html = await (await fetch('./?check=' + Date.now(), { cache: 'no-store' })).text();
+      const m = html.match(/app\.js\?v=(\d+)/);
+      if (m && +m[1] > VERSION && sessionStorage.getItem('mh.reloadedFor') !== m[1]) { sessionStorage.setItem('mh.reloadedFor', m[1]); location.reload(); }
+    } catch (e) { /* offline */ }
+  }
+  checkVersion();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // ---------- formatting
@@ -1072,7 +1096,7 @@
   function screenInfo() {
     const probe = document.createElement('div'); probe.style.cssText = 'position:fixed;top:0;height:100dvh;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);visibility:hidden';
     document.body.appendChild(probe); const cs = getComputedStyle(probe), dvh = probe.getBoundingClientRect().height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-    const out = `app ${Math.round($('app').getBoundingClientRect().height)}, window ${innerHeight}, dvh ${Math.round(dvh)}, screen ${screen.width}×${screen.height}, safe ${cs.paddingTop}/${cs.paddingBottom}, home screen ${navigator.standalone ? 'yes' : 'no'}, v8`;
+    const out = `app ${Math.round($('app').getBoundingClientRect().height)}, window ${innerHeight}, dvh ${Math.round(dvh)}, screen ${screen.width}×${screen.height}, safe ${cs.paddingTop}/${cs.paddingBottom}, home screen ${navigator.standalone ? 'yes' : 'no'}, v${VERSION}`;
     probe.remove(); return out;
   }
   async function saveSettings() {
