@@ -1,3 +1,9 @@
 {
-  "symbols": ["SHOP.TO", "RY.TO", "NVDA", "ZXLK.TO", "ENB.TO", "TD.TO"]
+  "symbols": [
+    "SHOP.TO",
+    "RY.TO",
+    "ZXLK.TO",
+    "ENB.TO",
+    "TD.TO"
+  ]
 }
