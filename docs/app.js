@@ -22,7 +22,7 @@
   // iPhone Home Screen app. When it draws under the status bar (top safe area > 0), iOS sometimes
   // reports a window shorter than the screen even though the app covers the whole screen, leaving a gap
   // under the tab bar; fill the screen then. With a solid status bar (safe area 0) the window is right.
-  const VERSION = 10;
+  const VERSION = 11;
   function safeTop() {
     const d = document.createElement('div'); d.style.cssText = 'position:absolute;visibility:hidden;padding-top:env(safe-area-inset-top)';
     document.body.appendChild(d); const v = parseFloat(getComputedStyle(d).paddingTop) || 0; d.remove(); return v;
@@ -41,7 +41,7 @@
     try {
       const html = await (await fetch('./?check=' + Date.now(), { cache: 'no-store' })).text();
       const m = html.match(/app\.js\?v=(\d+)/);
-      if (m && +m[1] > VERSION && sessionStorage.getItem('mh.reloadedFor') !== m[1]) { sessionStorage.setItem('mh.reloadedFor', m[1]); location.reload(); }
+      if (m && +m[1] > VERSION && sessionStorage.getItem('mh.reloadedFor') !== m[1]) { sessionStorage.setItem('mh.reloadedFor', m[1]); location.replace(location.pathname + '?v=' + m[1] + location.hash); }
     } catch (e) { /* offline */ }
   }
   checkVersion();
