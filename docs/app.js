@@ -19,16 +19,19 @@
   };
   const S = { data: null, sel: DEFAULT_SEL, range: '1D', tab: 'home', view: 'home', query: '', refreshing: false, eq: null, eqRange: '1Y', layers: { p: true, m50: true, m200: true } };
   const $ = (id) => document.getElementById(id);
-  // iPhone Home Screen app: iOS's 100dvh can come up short (it subtracts the status bar and home bar),
-  // so size the app from the real window height. If iOS starts the window below the status bar
-  // (window shorter than the screen), the top safe-area padding isn't needed.
-  const VERSION = 9;
+  // iPhone Home Screen app. When it draws under the status bar (top safe area > 0), iOS sometimes
+  // reports a window shorter than the screen even though the app covers the whole screen, leaving a gap
+  // under the tab bar; fill the screen then. With a solid status bar (safe area 0) the window is right.
+  const VERSION = 10;
+  function safeTop() {
+    const d = document.createElement('div'); d.style.cssText = 'position:absolute;visibility:hidden;padding-top:env(safe-area-inset-top)';
+    document.body.appendChild(d); const v = parseFloat(getComputedStyle(d).paddingTop) || 0; d.remove(); return v;
+  }
   function fitScreen() {
-    const root = document.documentElement.style;
-    root.setProperty('--app-h', innerHeight + 'px');
     const standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
     const full = innerHeight >= innerWidth ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width);
-    if (standalone && innerHeight < full - 20) root.setProperty('--top-inset', '0px'); else root.removeProperty('--top-inset');
+    const h = standalone && safeTop() > 0 ? Math.max(full, innerHeight) : innerHeight;
+    document.documentElement.style.setProperty('--app-h', h + 'px');
   }
   fitScreen();
   addEventListener('resize', fitScreen);
