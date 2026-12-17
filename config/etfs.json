@@ -180,6 +180,16 @@
         0,
         0
       ]
+    },
+    {
+      "symbol": "XQQ.TO",
+      "category": "US equity",
+      "geo": [
+        0,
+        100,
+        0,
+        0
+      ]
     }
   ]
 }
