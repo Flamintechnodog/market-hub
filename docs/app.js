@@ -19,19 +19,6 @@
   };
   const S = { data: null, sel: DEFAULT_SEL, range: '1D', tab: 'home', view: 'home', query: '', refreshing: false, eq: null, eqRange: '1Y', layers: { p: true, m50: true, m200: true } };
   const $ = (id) => document.getElementById(id);
-  // Home Screen app on iPhone: iOS reports a height that's short by the status bar, leaving a gap
-  // under the tab bar. When opened from the Home Screen, fill the whole screen instead.
-  function fitScreen() {
-    const standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
-    const portrait = innerHeight >= innerWidth;
-    const full = portrait ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width);
-    // some iOS versions report innerHeight short, others report 100dvh short: use whichever is tallest
-    if (standalone) document.documentElement.style.setProperty('--app-h', Math.max(full, innerHeight) + 'px');
-    else document.documentElement.style.removeProperty('--app-h');
-  }
-  fitScreen();
-  addEventListener('resize', fitScreen);
-  addEventListener('orientationchange', () => setTimeout(fitScreen, 300));
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // ---------- formatting
@@ -1085,7 +1072,7 @@
   function screenInfo() {
     const probe = document.createElement('div'); probe.style.cssText = 'position:fixed;top:0;height:100dvh;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);visibility:hidden';
     document.body.appendChild(probe); const cs = getComputedStyle(probe), dvh = probe.getBoundingClientRect().height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-    const out = `app ${Math.round($('app').getBoundingClientRect().height)}, window ${innerHeight}, dvh ${Math.round(dvh)}, screen ${screen.width}×${screen.height}, safe ${cs.paddingTop}/${cs.paddingBottom}, home screen ${navigator.standalone ? 'yes' : 'no'}, v6`;
+    const out = `app ${Math.round($('app').getBoundingClientRect().height)}, window ${innerHeight}, dvh ${Math.round(dvh)}, screen ${screen.width}×${screen.height}, safe ${cs.paddingTop}/${cs.paddingBottom}, home screen ${navigator.standalone ? 'yes' : 'no'}, v7`;
     probe.remove(); return out;
   }
   async function saveSettings() {
