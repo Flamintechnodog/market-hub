@@ -160,6 +160,16 @@
         0,
         0
       ]
+    },
+    {
+      "symbol": "XDU.TO",
+      "category": "US equity",
+      "geo": [
+        0,
+        100,
+        0,
+        0
+      ]
     }
   ]
 }
