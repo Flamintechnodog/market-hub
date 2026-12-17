@@ -19,6 +19,18 @@
   };
   const S = { data: null, sel: DEFAULT_SEL, range: '1D', tab: 'home', view: 'home', query: '', refreshing: false, eq: null, eqRange: '1Y', layers: { p: true, m50: true, m200: true } };
   const $ = (id) => document.getElementById(id);
+  // Home Screen app on iPhone: iOS reports a height that's short by the status bar, leaving a gap
+  // under the tab bar. When opened from the Home Screen, fill the whole screen instead.
+  function fitScreen() {
+    const standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+    const portrait = innerHeight >= innerWidth;
+    const full = portrait ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width);
+    if (standalone && full > innerHeight) document.documentElement.style.setProperty('--app-h', full + 'px');
+    else document.documentElement.style.removeProperty('--app-h');
+  }
+  fitScreen();
+  addEventListener('resize', fitScreen);
+  addEventListener('orientationchange', () => setTimeout(fitScreen, 300));
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // ---------- formatting

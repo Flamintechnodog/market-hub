@@ -16,7 +16,7 @@ h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .up { color: var(--up); } .down { color: var(--down); } .muted { color: var(--sub); }
 .lbl { font-size: 12px; color: var(--sub); }
 
-#app { height: 100dvh; display: flex; flex-direction: column; }
+#app { position: fixed; top: 0; left: 0; right: 0; height: var(--app-h, 100dvh); display: flex; flex-direction: column; }
 
 /* top bar with pinned ticker strips */
 #top { flex: none; display: flex; gap: 10px; align-items: center; padding: calc(var(--safe-top) + 8px) 16px 10px; border-bottom: 1px solid var(--line2); background: var(--bg); }
