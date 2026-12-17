@@ -657,7 +657,8 @@
         ${e.holdings.length ? `<b style="display:block;margin-top:16px">Largest holdings</b>${e.holdings.slice().sort((a, b) => b[1] - a[1]).map(([n, w]) => `<div class="hrow"><span>${esc(n)}</span><div class="hbar"><div style="width:${(w / hmax * 100).toFixed(0)}%"></div></div><span class="num">${fmt(w, 1)}%</span></div>`).join('')}` : ''}
         ${secs.length ? `<b style="display:block;margin-top:16px">${e.sectors && e.sectors.length ? 'Sector allocation' : 'Asset mix'}</b><div class="sbar">${secs.map(([n, w]) => `<div style="flex:${w} 1 0;background:${SC[n] || '#5A6574'}"></div>`).join('')}</div>
           <div class="slegend">${secs.map(([n, w]) => `<div><span style="background:${SC[n] || '#5A6574'}"></span><span>${esc(n)}</span><span class="num muted">${Math.round(w / tot * 100)}%</span></div>`).join('')}</div>` : ''}
-        <button class="pill-btn" data-addpf="${esc(e.symbol)}" style="width:100%;margin-top:16px">Add to a portfolio</button></div>`;
+        <button class="pill-btn" data-addpf="${esc(e.symbol)}" style="width:100%;margin-top:16px">Add to a portfolio</button>
+        <button class="pill-btn ghost" data-xdel="${esc(e.symbol)}" style="width:100%;margin-top:10px;color:#FF8A7A">Remove from list</button></div>`;
     }
     return `<div class="card etf"><button class="xhead" data-xopen="${esc(e.symbol)}" aria-expanded="${open}">
       <div class="row-between" style="align-items:flex-start"><div><b style="font-size:16px">${esc(e.display)}</b> <span class="cat">${esc(e.category)}</span><div class="lbl" style="margin-top:3px">${esc(e.name)}</div></div>
@@ -792,6 +793,21 @@
       S.refreshing = true; render(); await waitForNewData(S.data.updatedAt); S.refreshing = false; loadEtfs(true);
     } catch (e) { if (e.message === 'not-connected') openSettings('Connect GitHub to add ETFs.'); else toast('Couldn\'t add: ' + e.message); }
   }
+  async function removeEtfFromList(sym) {
+    const disp = sym.replace('.TO', '');
+    const inPf = (X.pfs || store.get('portfolios', null) || SEED).filter((p) => p.w && sym in p.w).map((p) => p.name);
+    if (!confirm(`Remove ${disp} from the ETF list?${inPf.length ? `\n\nIt stays in ${inPf.join(', ')} until you remove it there.` : ''}`)) return;
+    try {
+      const f = await gh('/contents/config/etfs.json'); const cfg = JSON.parse(unb64(f.content));
+      const left = cfg.etfs.filter((e) => e.symbol !== sym);
+      if (left.length !== cfg.etfs.length) {
+        cfg.etfs = left;
+        await gh('/contents/config/etfs.json', { method: 'PUT', body: JSON.stringify({ message: 'Remove ' + sym + ' from the ETF list from the app', content: b64(JSON.stringify(cfg, null, 2) + '\n'), sha: f.sha }) });
+      }
+      X.data.etfs = X.data.etfs.filter((e) => e.symbol !== sym); X.open = null; render();
+      toast(disp + ' removed.');
+    } catch (e) { if (e.message === 'not-connected') openSettings('Connect GitHub to remove ETFs.'); else toast('Couldn\'t remove: ' + e.message); }
+  }
   function etfAction(act) {
     const p = portfolios();
     switch (act) {
@@ -819,6 +835,7 @@
     if (d.xw) { const [k, s] = d.xw.split(','); X.w[k] = Math.max(0, Math.min(100, X.w[k] + Number(s))); X.dirty = true; X.savedAt = null; render(); return true; }
     if (d.xrm) { delete X.w[d.xrm]; X.dirty = true; render(); return true; }
     if (d.xadd) { portfolios(); X.w[d.xadd] = 5; X.dirty = true; closeSheet(); render(); return true; }
+    if (d.xdel) { removeEtfFromList(d.xdel); return true; }
     if (d.addpf) { portfolios(); if (!(d.addpf in X.w)) { X.w[d.addpf] = 5; X.dirty = true; } X.view = 'build'; render(); $('main').scrollTop = 0; toast('Added at 5%. Adjust the weights to total 100%, then Save.'); return true; }
     return false;
   }

@@ -4,7 +4,7 @@
   --up: #3DDC97; --down: #FF8A7A; --amber: #F5B83D;
   --safe-top: env(safe-area-inset-top, 0px); --safe-bot: env(safe-area-inset-bottom, 0px);
 }
-* { box-sizing: border-box; min-width: 0; -webkit-tap-highlight-color: transparent; }
+* { box-sizing: border-box; min-width: 0; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }  /* no double-tap zoom */
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); overscroll-behavior: none; }
 body { font: 15px/1.4 Inter, system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
 button, input { font: inherit; color: inherit; }
