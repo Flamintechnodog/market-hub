@@ -2,10 +2,11 @@ name: Fetch market data
 
 on:
   schedule:
-    # Every 15 minutes, Mon to Fri, 13:00 to 21:59 UTC (covers 9:30 to 4:00 Toronto time all year)
-    - cron: "*/15 13-21 * * 1-5"
-    # One evening run for closing prices and daily fundamentals
-    - cron: "30 22 * * 1-5"
+    # GitHub starts scheduled runs late (often 30 to 45 minutes apart), so each scheduled run
+    # keeps fetching on its own for about an hour: every 8 minutes in market hours and every
+    # 15 minutes before and after (4:00 am to 8:00 pm Toronto time). Mon to Fri, all year.
+    - cron: "*/30 8-23 * * 1-5"
+    - cron: "*/30 0 * * 2-6"
   workflow_dispatch:      # the app's Refresh button starts this
   push:
     paths:
@@ -16,13 +17,14 @@ permissions:
   contents: write
 
 concurrency:
-  group: fetch
+  # The repeating scheduled run and one-off runs (Refresh, edits) don't wait for each other.
+  group: fetch-${{ github.event_name == 'schedule' && 'repeat' || 'once' }}
   cancel-in-progress: false
 
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,15 +32,28 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python scripts/fetch.py
+      - name: Fetch and save (repeats for about an hour on scheduled runs)
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}   # optional: alerts go to this ntfy topic
-      - name: Save the new data
+          REPEAT: ${{ github.event_name == 'schedule' && '1' || '0' }}
         run: |
           git config user.name "market-data-bot"
           git config user.email "market-data-bot@users.noreply.github.com"
-          git add docs/data data
-          if git diff --staged --quiet; then echo "No changes"; exit 0; fi
-          git commit -m "Market data $(date -u +'%Y-%m-%d %H:%M')"
-          git pull --rebase
-          git push
+          stop_at=$(( $(date +%s) + 58 * 60 ))
+          while true; do
+            python scripts/fetch.py || echo "This fetch failed; the app keeps the last good data."
+            git add docs/data data
+            if ! git diff --staged --quiet; then
+              git commit -q -m "Market data $(date -u +'%Y-%m-%d %H:%M')"
+              for try in 1 2 3; do
+                # newest data wins if another run saved at the same time
+                git pull -q --rebase -X theirs && git push -q && break
+                sleep 5
+              done
+            fi
+            [ "$REPEAT" = "1" ] || break
+            wait=$(python scripts/fetch.py --next-wait)
+            [ "$wait" -gt 0 ] || break
+            [ $(( $(date +%s) + wait )) -lt "$stop_at" ] || break
+            sleep "$wait"
+          done

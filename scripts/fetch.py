@@ -447,6 +447,25 @@ def remove_stale(keep):
 
 
 # ---------------------------------------------------------------- build
+def regular_hours(t):
+    """True for a bar inside the 9:30 to 4:00 regular session (Toronto/New York time)."""
+    return (9, 30) <= (t.hour, t.minute) < (16, 0)
+
+
+def next_wait(now_et=None):
+    """Seconds until the next fetch inside one GitHub run, or 0 to stop repeating.
+    Market hours: every 8 minutes. Pre-market (4:00 to 9:30) and after hours (4:00 to 8:00 pm): every 15."""
+    now_et = now_et or datetime.now(ET)
+    if now_et.weekday() >= 5:
+        return 0
+    m = now_et.hour * 60 + now_et.minute
+    if 570 <= m < 960:
+        return 8 * 60
+    if 240 <= m < 570 or 960 <= m < 1200:
+        return 15 * 60
+    return 0
+
+
 def build_quote(sym, daily, intra, fund, now_et):
     d_close = series(daily, "Close", sym)
     if d_close is None or d_close.empty:
@@ -457,9 +476,15 @@ def build_quote(sym, daily, intra, fund, now_et):
         d_high, d_low = d_high.iloc[-252:], d_low.iloc[-252:]
     i_close = series(intra, "Close", sym) if intra is not None else None
 
-    one_day, one_week, day_hi, day_lo, session_date = [], [], None, None, None
+    one_day, one_week, day_hi, day_lo, session_date, ext_bar = [], [], None, None, None, None
     if i_close is not None and not i_close.empty:
         i_close.index = to_et(i_close.index)
+        regular = [regular_hours(t) for t in i_close.index]
+        extended = i_close[[not r for r in regular]]
+        i_close = i_close[regular]
+        if extended is not None and not extended.empty and (i_close.empty or extended.index[-1] > i_close.index[-1]):
+            ext_bar = (extended.index[-1], float(extended.iloc[-1]))
+    if i_close is not None and not i_close.empty:
         session_date = i_close.index[-1].date()
         today = i_close[[t.date() == session_date for t in i_close.index]]
         one_day = [num(v) for v in today.values]
@@ -467,6 +492,7 @@ def build_quote(sym, daily, intra, fund, now_et):
         hi, lo = series(intra, "High", sym), series(intra, "Low", sym)
         if hi is not None and lo is not None and not hi.empty:
             hi.index, lo.index = to_et(hi.index), to_et(lo.index)
+            hi, lo = hi[[regular_hours(t) for t in hi.index]], lo[[regular_hours(t) for t in lo.index]]
             day_hi = num(hi[[t.date() == session_date for t in hi.index]].max())
             day_lo = num(lo[[t.date() == session_date for t in lo.index]].min())
 
@@ -502,6 +528,12 @@ def build_quote(sym, daily, intra, fund, now_et):
         "pe": num(meta.get("pe"), 1),
         "group": group_of(meta, kind),
     }
+    if ext_bar and price and kind != "index":
+        t, v = ext_bar
+        last_regular = i_close.index[-1] if i_close is not None and not i_close.empty else None
+        post = t.hour >= 16 and (last_regular is None or t.date() == last_regular.date())
+        quote["ext"] = {"session": "post" if post else "pre", "price": num(v), "change": num(v - price),
+                        "changePct": num((v / price - 1) * 100, 2), "time": t.strftime("%Y-%m-%dT%H:%M")}
     charts = {
         "1D": one_day or closes[-2:],
         "1W": one_week or closes[-5:],
@@ -537,7 +569,7 @@ def main(sample=False):
 
     print(f"fetching {len(all_syms)} symbols")
     daily = download(all_syms, period="3y", interval="1d")
-    intra = download(chartable + sector_tickers, period="5d", interval="5m")
+    intra = download(chartable + sector_tickers, period="5d", interval="5m", prepost=True)  # pre/post-market bars too
     details = load_json(CACHE / "details.json", {})
     industries = load_json(CACHE / "industries.json", {})
     equity_syms = [s for s in chartable if not s.startswith("^")]
@@ -1069,4 +1101,7 @@ def write_sample_equity(home, rnd):
 
 
 if __name__ == "__main__":
+    if "--next-wait" in sys.argv:
+        print(next_wait())
+        sys.exit(0)
     sys.exit(main(sample="--sample" in sys.argv))

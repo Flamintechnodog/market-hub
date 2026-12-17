@@ -302,4 +302,12 @@ details summary { margin-top: 12px; color: var(--blue); font-weight: 600; font-s
 #sheet label.pick { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 40px; font-size: 13px; color: var(--soft); }
 .pick input { width: 20px; height: 20px; accent-color: var(--blue2); flex: none; }
 
+/* ---------- pre-market and after-hours prices */
+.ext { margin-top: 4px; font-size: 12px; font-weight: 600; color: var(--soft); white-space: nowrap; }
+.ext.big { margin-top: 10px; font-size: 13px; white-space: normal; }
+.ext-tag { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 5px; vertical-align: 1px; }
+.ext-tag.pre { color: #CFE1FF; background: #1D3150; }
+.ext-tag.post { color: #E2D4FF; background: #2C2347; }
+.tape .ext-tag { margin-left: 2px; }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

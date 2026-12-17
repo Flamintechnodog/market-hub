@@ -22,7 +22,7 @@
   // iPhone Home Screen app. When it draws under the status bar (top safe area > 0), iOS sometimes
   // reports a window shorter than the screen even though the app covers the whole screen, leaving a gap
   // under the tab bar; fill the screen then. With a solid status bar (safe area 0) the window is right.
-  const VERSION = 11;
+  const VERSION = 12;
   function safeTop() {
     const d = document.createElement('div'); d.style.cssText = 'position:absolute;visibility:hidden;padding-top:env(safe-area-inset-top)';
     document.body.appendChild(d); const v = parseFloat(getComputedStyle(d).paddingTop) || 0; d.remove(); return v;
@@ -59,7 +59,16 @@
   function marketStatus() {
     const et = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Toronto' }));
     const d = et.getDay(), m = et.getHours() * 60 + et.getMinutes();
-    return d > 0 && d < 6 && m >= 570 && m < 960 ? 'Markets open' : 'Markets closed';
+    if (d < 1 || d > 5) return 'Markets closed';
+    return m >= 570 && m < 960 ? 'Markets open' : m >= 240 && m < 570 ? 'Pre-market' : m >= 960 && m < 1200 ? 'After hours' : 'Markets closed';
+  }
+  // pre-market and after-hours prices (US-listed stocks; the TSX has no extended session on Yahoo)
+  const extName = (x) => x.session === 'pre' ? 'Pre-market' : 'After hours';
+  const extTime = (x) => { const [d, t] = x.time.split('T'), [h, mi] = t.split(':').map(Number); const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
+    return (d === today ? '' : new Date(d + 'T12:00:00').toLocaleDateString('en-CA', { weekday: 'short' }) + ' ') + ((h + 11) % 12 + 1) + ':' + String(mi).padStart(2, '0') + (h < 12 ? ' am' : ' pm'); };
+  function extLine(q, big) {
+    const x = q.ext; if (!x) return '';
+    return `<div class="ext${big ? ' big' : ''}"><span class="ext-tag ${x.session}">${big ? extName(x) : x.session === 'pre' ? 'Pre' : 'After hrs'}</span> <span class="num">${fmt(x.price)}</span> <span class="num ${cls(x.changePct)}">${pct(x.changePct)}</span>${big ? ` <span class="lbl">· ${extTime(x)} ET</span>` : ''}</div>`;
   }
 
   // ---------- GitHub connection (token stays on this phone)
@@ -128,7 +137,7 @@
   // ---------- top strips
   function renderTop() {
     const d = S.data, q = d.quotes;
-    const item = (s, rank) => { const x = q[s]; if (!x) return ''; return `<button data-sel="${esc(s)}">${rank ? `<span class="rank">${rank}</span>` : ''}${esc(x.display)} ${rank ? '' : `<span class="num">${fmt(x.price)}</span> `}<span class="num ${cls(x.changePct)}">${pct(x.changePct)}</span></button>`; };
+    const item = (s, rank) => { const x = q[s]; if (!x) return ''; return `<button data-sel="${esc(s)}">${rank ? `<span class="rank">${rank}</span>` : ''}${esc(x.display)} ${rank ? '' : `<span class="num">${fmt(x.price)}</span> `}<span class="num ${cls(x.changePct)}">${pct(x.changePct)}</span>${x.ext ? ` <span class="ext-tag ${x.ext.session}">${x.ext.session === 'pre' ? 'Pre' : 'AH'}</span> <span class="num ${cls(x.ext.changePct)}">${pct(x.ext.changePct)}</span>` : ''}</button>`; };
     const list = d.watchlist.map((s) => item(s)).join('');
     const trend = d.trending.map((s, i) => item(s, i + 1)).join('');
     $('tape-list').innerHTML = list + list;
@@ -184,6 +193,7 @@
       ${s !== DEFAULT_SEL ? `<button class="back" data-sel="${DEFAULT_SEL}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>Back to S&amp;P 500</button>` : ''}
       <div class="chart-head"><div><div class="chart-sym">${esc(q.display)}</div><div class="lbl" style="font-size:13px;margin-top:2px">${esc(q.kind === 'index' ? 'Index' : q.name + (q.exchange ? ' · ' + q.exchange : ''))}</div></div>
       <div><div class="price num">${money(q)}</div><div class="chg num ${cls(cp)}">${signed(chg)} (${pct(cp)})</div></div></div>
+      ${extLine(q, true)}
       <svg class="chart" viewBox="0 0 336 140" preserveAspectRatio="none" role="img" aria-label="${esc(q.display)} ${S.range} chart">
         <line x1="0" y1="35" x2="336" y2="35" stroke="#222A35" stroke-dasharray="3 4"/><line x1="0" y1="70" x2="336" y2="70" stroke="#222A35" stroke-dasharray="3 4"/><line x1="0" y1="105" x2="336" y2="105" stroke="#222A35" stroke-dasharray="3 4"/>
         ${pts ? `<polygon points="${pts} 336,140 0,140" fill="${color}" fill-opacity="0.12"/><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : ''}
@@ -226,7 +236,7 @@
     if (!rows.length) return '<div class="empty">Your list is empty. Tap Edit to add symbols.</div>';
     return rows.slice(0, limit || rows.length).map((q) => {
       const c = (q.changePct || 0) < 0 ? DN : UP;
-      return `<button class="row" ${attr}="${esc(q.symbol)}"><div><div class="sym">${esc(q.display)}</div><div class="nm">${esc(q.name)}</div></div>
+      return `<button class="row" ${attr}="${esc(q.symbol)}"><div><div class="sym">${esc(q.display)}</div><div class="nm">${esc(q.name)}</div>${extLine(q)}</div>
         ${spark((d.charts[q.symbol] || {})['1M'], c)}
         <div class="px"><div class="num">${money(q)}</div><span class="badge num" style="background:${c}">${pct(q.changePct)}</span></div></button>`;
     }).join('');
@@ -310,7 +320,7 @@
     return `<div class="eq-head"><div><h1>${esc(q.display)}</h1>
       <div class="lbl" style="font-size:13px;margin-top:4px">${esc([q.name, q.exchange, q.currency].filter(Boolean).join(' · '))}</div>
       ${e.industry ? `<div class="chip">${esc(e.industry)}</div>` : q.kind === 'etf' ? '<div class="chip">ETF</div>' : ''}</div>
-      <div class="eq-price"><div><div class="num" style="font-size:26px;font-weight:700">${fmt(q.price)}</div><div class="num ${cls(q.changePct)}" style="font-size:14px;font-weight:600">${signed(q.change)} (${pct(q.changePct)})</div></div>
+      <div class="eq-price"><div><div class="num" style="font-size:26px;font-weight:700">${fmt(q.price)}</div><div class="num ${cls(q.changePct)}" style="font-size:14px;font-weight:600">${signed(q.change)} (${pct(q.changePct)})</div>${extLine(q)}</div>
       <button class="star" data-act="star" aria-pressed="${inList}" aria-label="${inList ? 'Remove ' + esc(q.display) + ' from' : 'Add ' + esc(q.display) + ' to'} My list"><svg width="20" height="20" viewBox="0 0 24 24" fill="${inList ? '#7FB2FF' : 'none'}" stroke="#7FB2FF" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg></button></div></div>`;
   }
 
@@ -527,7 +537,7 @@
         <div><div class="lbl">Best</div><div class="num">${esc(by[0].display)} ${pct(by[0].changePct)}</div></div><div><div class="lbl">Worst</div><div class="num">${esc(by[by.length - 1].display)} ${pct(by[by.length - 1].changePct)}</div></div></div>` : ''}
       <div class="list wl">${rows.length ? rows.map((q) => { const c = (q.changePct || 0) < 0 ? DN : UP; const note = rowNote(q); const has = (L.alerts || []).some((a) => a.symbol === q.symbol && !a.paused);
         return `<div class="wl-row"><button class="wl-main" data-eq="${esc(q.symbol)}"><div class="wl-id"><div class="sym">${esc(q.display)}</div><div class="nm">${esc(q.name)}</div>
-          <div class="wk"><span>52w</span><div class="wk-bar"><div style="left:${(Math.min(Math.max(wk(q), 0), 1) * 100).toFixed(0)}%"></div></div></div>${note ? `<div class="amber">${esc(note)}</div>` : ''}</div>
+          <div class="wk"><span>52w</span><div class="wk-bar"><div style="left:${(Math.min(Math.max(wk(q), 0), 1) * 100).toFixed(0)}%"></div></div></div>${extLine(q)}${note ? `<div class="amber">${esc(note)}</div>` : ''}</div>
           ${spark((d.charts[q.symbol] || {})['1M'], c, 56, 24)}<div class="px"><div class="num">${money(q)}</div><span class="badge num" style="background:${c}">${pct(q.changePct)}</span></div></button>
           <button class="bell${has ? ' on' : ''}" data-bell="${esc(q.symbol)}" aria-label="Alerts for ${esc(q.display)}">${BELL}</button></div>`; }).join('') : '<div class="empty">Nothing in this group.</div>'}</div>
       <div class="note">Tap a row to open it in Equity, or the bell to set alerts. Amber notes are your alerts and upcoming dates.</div>`;
