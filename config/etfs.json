@@ -190,6 +190,16 @@
         0,
         0
       ]
+    },
+    {
+      "symbol": "XSB.TO",
+      "category": "International",
+      "geo": [
+        0,
+        0,
+        85,
+        15
+      ]
     }
   ]
 }
