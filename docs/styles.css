@@ -6,7 +6,7 @@
 }
 * { box-sizing: border-box; min-width: 0; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }  /* no double-tap zoom */
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); overscroll-behavior: none; }
-body { font: 15px/1.4 Inter, system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
+body { overflow: hidden; font: 15px/1.4 Inter, system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
 a { color: var(--blue); text-decoration: none; }
@@ -16,7 +16,7 @@ h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .up { color: var(--up); } .down { color: var(--down); } .muted { color: var(--sub); }
 .lbl { font-size: 12px; color: var(--sub); }
 
-#app { position: fixed; top: 0; left: 0; right: 0; height: var(--app-h, 100dvh); display: flex; flex-direction: column; }
+#app { height: var(--app-h, 100dvh); display: flex; flex-direction: column; }
 
 /* top bar with pinned ticker strips */
 #top { flex: none; display: flex; gap: 10px; align-items: center; padding: calc(var(--safe-top) + 8px) 16px 10px; border-bottom: 1px solid var(--line2); background: var(--bg); }
