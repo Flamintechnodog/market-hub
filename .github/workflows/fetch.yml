@@ -3,12 +3,13 @@ name: Fetch market data
 on:
   schedule:
     # GitHub starts scheduled runs late (often 30 to 45 minutes apart), so each scheduled run
-    # keeps fetching on its own for about an hour: every 8 minutes in market hours and every
+    # keeps fetching on its own for about an hour: every 5 minutes in market hours and every
     # 15 minutes before and after (4:00 am to 8:00 pm Toronto time). Mon to Fri, all year.
     - cron: "*/30 8-23 * * 1-5"
     - cron: "*/30 0 * * 2-6"
   workflow_dispatch:      # the app's Refresh button starts this
   push:
+    branches: [main]
     paths:
       - "config/**"       # editing My list from the app refreshes data
       - "scripts/**"      # a new version of the data script rebuilds the data
@@ -39,21 +40,43 @@ jobs:
         run: |
           git config user.name "market-data-bot"
           git config user.email "market-data-bot@users.noreply.github.com"
-          stop_at=$(( $(date +%s) + 58 * 60 ))
-          while true; do
-            python scripts/fetch.py || echo "This fetch failed; the app keeps the last good data."
+          # The newest prices go to the "live" branch at once (one commit, replaced each time, so no
+          # history piles up); the app reads them from there. Everything is saved to main, which the
+          # website publishes, about every 15 minutes: GitHub allows the website about 10 builds an hour.
+          publish_live() {
+            blob=$(git hash-object -w docs/data/home.json)
+            tree=$(printf '100644 blob %s\thome.json\n' "$blob" | git mktree)
+            commit=$(git commit-tree "$tree" -m "Live prices $(date -u +'%Y-%m-%d %H:%M')")
+            git push -q -f origin "$commit:refs/heads/live" || echo "Couldn't update the live branch."
+          }
+          save_main() {
             git add docs/data data
-            if ! git diff --staged --quiet; then
-              git commit -q -m "Market data $(date -u +'%Y-%m-%d %H:%M')"
-              for try in 1 2 3; do
-                # newest data wins if another run saved at the same time
-                git pull -q --rebase -X theirs && git push -q && break
-                sleep 5
-              done
+            git diff --staged --quiet && return 0
+            last_main=$(date +%s)
+            git commit -q -m "Market data $(date -u +'%Y-%m-%d %H:%M')"
+            for try in 1 2 3; do
+              # newest data wins if another run saved at the same time
+              git pull -q --rebase -X theirs && git push -q && return 0
+              sleep 5
+            done
+          }
+          stop_at=$(( $(date +%s) + 58 * 60 ))
+          last_main=0
+          while true; do
+            started=$(date +%s)
+            python scripts/fetch.py || echo "This fetch failed; the app keeps the last good data."
+            publish_live
+            if [ "$REPEAT" = "1" ] && [ $(( $(date +%s) - last_main )) -lt 840 ]; then
+              echo "Live prices updated; saving to main later."
+            else
+              save_main
             fi
             [ "$REPEAT" = "1" ] || break
             wait=$(python scripts/fetch.py --next-wait)
             [ "$wait" -gt 0 ] || break
+            wait=$(( wait - ($(date +%s) - started) ))   # count the fetch itself in the wait
+            [ "$wait" -gt 0 ] || wait=1
             [ $(( $(date +%s) + wait )) -lt "$stop_at" ] || break
             sleep "$wait"
           done
+          save_main   # the last fetch of the run, including which alerts already fired

@@ -22,7 +22,7 @@
   // iPhone Home Screen app. When it draws under the status bar (top safe area > 0), iOS sometimes
   // reports a window shorter than the screen even though the app covers the whole screen, leaving a gap
   // under the tab bar; fill the screen then. With a solid status bar (safe area 0) the window is right.
-  const VERSION = 12;
+  const VERSION = 13;
   function safeTop() {
     const d = document.createElement('div'); d.style.cssText = 'position:absolute;visibility:hidden;padding-top:env(safe-area-inset-top)';
     document.body.appendChild(d); const v = parseFloat(getComputedStyle(d).paddingTop) || 0; d.remove(); return v;
@@ -96,7 +96,27 @@
   const unb64 = (s) => decodeURIComponent(escape(atob(s.replace(/\n/g, ''))));
 
   // ---------- data
+  // Newest prices come straight from GitHub (the "live" branch the data job updates every few minutes),
+  // skipping the 1 to 2 minutes the website takes to publish. Needs the GitHub token; otherwise, or if
+  // GitHub can't be reached, the app reads the website's copy.
+  let live = { etag: null, data: null };
+  async function loadLive() {
+    const token = store.get('token', ''), r = repoInfo();
+    if (!token || !r) return null;
+    try {
+      const res = await fetch(`https://api.github.com/repos/${r.owner}/${r.name}/contents/home.json?ref=live`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/vnd.github.raw', Authorization: 'Bearer ' + token, 'X-GitHub-Api-Version': '2022-11-28', ...(live.etag ? { 'If-None-Match': live.etag } : {}) },
+      });
+      if (res.status === 304 && live.data) return live.data;
+      if (!res.ok) return null;
+      live = { etag: res.headers.get('ETag'), data: await res.json() };
+      return live.data;
+    } catch (e) { return null; }
+  }
   async function loadData() {
+    const fresh = await loadLive();
+    if (fresh) return fresh;
     const res = await fetch('data/home.json?t=' + Date.now(), { cache: 'no-store' });
     if (!res.ok) throw new Error('No data yet');
     return res.json();
@@ -1206,6 +1226,15 @@
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState === 'visible' && S.data) { try { const d = await loadData(); if (d.updatedAt !== S.data.updatedAt) { S.data = d; clearEquityCache(); loadAlerts(true); X.data = null; R.data = null; renderTop(); render(); } } catch (e) { /* offline */ } }
   });
+  // while the app is open, check for new prices every minute and redraw in place
+  setInterval(async () => {
+    if (!S.data || document.visibilityState !== 'visible' || S.refreshing) return;
+    let d; try { d = await loadData(); } catch (e) { return; }
+    if (!d || d.updatedAt === S.data.updatedAt) return;
+    S.data = d; renderTop();
+    const busy = S.view === 'search' || !$('sheet').hidden || (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName));
+    if (!busy) { const m = $('main'), y = m.scrollTop, rails = [...m.querySelectorAll('.rail')].map((x) => x.scrollLeft); render(); m.scrollTop = y; m.querySelectorAll('.rail').forEach((x, i) => { if (rails[i] != null) x.scrollLeft = rails[i]; }); }
+  }, 60000);
   setInterval(() => { if (S.data && document.visibilityState === 'visible' && S.view === 'home') { const st = document.querySelector('.status span'); if (st) st.textContent = `Updated ${ago(S.data.updatedAt)} · ${marketStatus()}`; } }, 30000);
 
   boot();

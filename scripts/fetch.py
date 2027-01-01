@@ -454,13 +454,13 @@ def regular_hours(t):
 
 def next_wait(now_et=None):
     """Seconds until the next fetch inside one GitHub run, or 0 to stop repeating.
-    Market hours: every 8 minutes. Pre-market (4:00 to 9:30) and after hours (4:00 to 8:00 pm): every 15."""
+    Market hours: every 5 minutes. Pre-market (4:00 to 9:30) and after hours (4:00 to 8:00 pm): every 15."""
     now_et = now_et or datetime.now(ET)
     if now_et.weekday() >= 5:
         return 0
     m = now_et.hour * 60 + now_et.minute
     if 570 <= m < 960:
-        return 8 * 60
+        return 5 * 60
     if 240 <= m < 570 or 960 <= m < 1200:
         return 15 * 60
     return 0
@@ -528,7 +528,8 @@ def build_quote(sym, daily, intra, fund, now_et):
         "pe": num(meta.get("pe"), 1),
         "group": group_of(meta, kind),
     }
-    if ext_bar and price and kind != "index":
+    # US-listed only: Yahoo gives TSX stocks a 4:00 pm closing print that isn't after-hours trading
+    if ext_bar and price and kind != "index" and "." not in sym:
         t, v = ext_bar
         last_regular = i_close.index[-1] if i_close is not None and not i_close.empty else None
         post = t.hour >= 16 and (last_regular is None or t.date() == last_regular.date())
